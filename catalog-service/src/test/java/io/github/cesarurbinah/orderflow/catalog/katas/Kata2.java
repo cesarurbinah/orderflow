@@ -6,8 +6,8 @@ package io.github.cesarurbinah.orderflow.catalog.katas;
 public class Kata2 {
 
     public static void main(String[] args) {
-        int stock = 10;
-        System.out.println("Stock initial: " + stock);
+        Stock stock = new Stock(10, 0);
+        System.out.println("Stock initial: " + stock.available);
 
         stock = apply(stock, new Restock(5));
         System.out.println("After Restock(5): " + stock);
@@ -58,29 +58,33 @@ public class Kata2 {
         WriteOff { requirePositive(quantity); }
     }
 
+    record Stock(int available, int reserved) {}
+
     static void requirePositive(int quantity) {
         if (quantity <= 0) {
             throw new IllegalArgumentException("quantity must be positive: " + quantity);
         }
     }
 
-    static int apply(int currentStock, StockOperation op) {
+    static Stock apply(Stock s, StockOperation op) {
+        int reservedTotal = s.reserved;
         return switch (op) {
             case Reserve(int q) -> {
-                if (q > currentStock) {
+                if (q > s.available) {
                     throw new IllegalStateException(
-                            "Insufficient stock: there are " + currentStock + " and are needed " + q);
+                            "Insufficient stock: there are " + s.available + " and are needed " + q);
                 }
-                yield currentStock - q;
+                reservedTotal = reservedTotal + q;
+                yield new Stock(s.available - q, reservedTotal);
             }
-            case Release(int q) -> currentStock + q;
-            case Restock(int q) -> currentStock + q;
+            case Release(int q) -> new Stock(s.available + q, reservedTotal - q);
+            case Restock(int q) -> new Stock(s.available + q, reservedTotal);
             case WriteOff(int q) -> {
-                if (q > currentStock) {
+                if (q > s.available) {
                     throw new IllegalStateException(
                             "Can't cancel more than what's available");
                 }
-                yield currentStock - q;
+                yield new Stock(s.available - q, reservedTotal);
             }
         };
     }

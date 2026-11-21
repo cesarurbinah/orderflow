@@ -1,10 +1,15 @@
 package io.github.cesarurbinah.orderflow.catalog.katas;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.Currency;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
+/**
+ * Optional
+ */
 public class Kata4 {
 
     public static void main(String[] args) {
@@ -34,25 +39,14 @@ public class Kata4 {
                 () -> System.out.println("ifPresentOrElse -> not found"));
     }
 
-    record Money(BigDecimal amount, String currency) {
+    record Money(BigDecimal amount, Currency currency) {
         Money {
             Objects.requireNonNull(amount, "amount cannot be null");
             Objects.requireNonNull(currency, "currency cannot be null");
             if (amount.signum() < 0) {
-                throw new IllegalArgumentException("amount cannot be negative: " + amount);
+                throw new IllegalArgumentException("The amount cannot be negative: " + amount);
             }
-            if (currency.isBlank()) {
-                throw new IllegalArgumentException("currency cannot be empty");
-            }
-        }
-
-        Kata4.Money plus(Kata4.Money other) {
-            Objects.requireNonNull(other, "other cannot be null");
-            if (!currency.equals(other.currency)) {
-                throw new IllegalArgumentException(
-                        "Different currencies: " + currency + " vs " + other.currency);
-            }
-            return new Kata4.Money(amount.add(other.amount), currency);
+            amount = amount.setScale(currency.getDefaultFractionDigits(), RoundingMode.UNNECESSARY);
         }
     }
 
@@ -70,7 +64,7 @@ public class Kata4 {
                 .findFirst();
     }
 
-    static Kata4.Money usd(String amount) {
-        return new Kata4.Money(new BigDecimal(amount), "USD");
+    static Money usd(String amount) {
+        return new Money(new BigDecimal(amount), Currency.getInstance("USD"));
     }
 }
