@@ -22,7 +22,7 @@ public class Kata4 {
                 .orElseThrow(() -> new ProductNotFoundException("SKU-001"));
         System.out.println("orElseThrow -> " + found);
         try {
-            findBySku(catalog, "SKU-999").orElseThrow(() -> new ProductNotFoundException(("SKU-999")));
+            findBySku(catalog, "SKU-999").orElseThrow(() -> new ProductNotFoundException("SKU-999"));
         } catch (ProductNotFoundException ex) {
             System.out.println("orElseThrow -> " + ex.getMessage());
         }
@@ -54,7 +54,7 @@ public class Kata4 {
 
     static class ProductNotFoundException extends RuntimeException {
         ProductNotFoundException(String sku) {
-            super("There's not product with SKU: " + sku);
+            super("There is no product with SKU: " + sku);
         }
     }
 
