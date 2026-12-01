@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
@@ -34,6 +35,32 @@ class ContainerKataTest {
     @Component @Scope("prototype")
     static class Counter { }
 
+    @Component 
+    static class CounterUser {
+        private final Counter counter;
+
+        CounterUser(Counter counter) { 
+            this.counter = counter; 
+        }
+
+        Counter counter() {
+            return counter;
+        }
+    }
+
+    @Component 
+    static class CounterUserProvider {
+        private final ObjectProvider<Counter> counterProvider;
+
+        CounterUserProvider(ObjectProvider<Counter> counterProvider) {
+            this.counterProvider = counterProvider;
+        }
+
+        Counter counterProvider() {
+            return counterProvider.getObject();
+        }
+    }
+
     @Configuration
     @ComponentScan(basePackageClasses = ContainerKataTest.class)
     static class TestConfig { }
@@ -55,6 +82,21 @@ class ContainerKataTest {
             Counter secondCounter = ctx.getBean(Counter.class);
 
             assertNotSame(firstCounter, secondCounter);
+
+            // Un bean singleton que recibe un bean prototype mediante inyección de constructor.
+            CounterUser user = ctx.getBean(CounterUser.class);
+
+            Counter firstCounterUser = user.counter();
+            Counter secondCounterUser = user.counter();
+
+            assertSame(firstCounterUser, secondCounterUser);
+
+            CounterUserProvider userProvider = ctx.getBean(CounterUserProvider.class);
+
+            Counter firstCounterUserProvider = userProvider.counterProvider();
+            Counter secondCounterUserProvider = userProvider.counterProvider();
+
+            assertNotSame(firstCounterUserProvider, secondCounterUserProvider);
         }
     }
 }
