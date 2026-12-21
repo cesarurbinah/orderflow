@@ -1,0 +1,1061 @@
+diff --git a/README.md b/README.md
+index 0f1d25a..9fb051f 100644
+--- a/README.md
++++ b/README.md
+@@ -1,8 +1,8 @@
+ # OrderFlow
+ 
+-API REST de catálogo, inventario y pedidos con Java 21 y Spring Boot, construida como **monolito modular**: un solo servicio desplegable, con un paquete por módulo (`catalog`, y próximamente `inventory` y `orders`) y una capa `common` compartida.
++API REST de catálogo, inventario y pedidos con Java 21 y Spring Boot, construida como **monolito modular**: un solo servicio desplegable, con un paquete por módulo (`catalog`, `inventory` y próximamente `orders`) y una capa `common` compartida.
+ 
+-> Estado: en construcción. Hoy está implementado el módulo de catálogo (categorías y productos).
++> Estado: en construcción. Implementados los módulos de catálogo (categorías y productos) e inventario (stock con control de concurrencia).
+ 
+ ## Stack
+ 
+@@ -34,6 +34,9 @@ cd orderflow-api
+ | GET | `/api/v1/products/{id}` | Consultar |
+ | PUT | `/api/v1/products/{id}` | Actualizar (el SKU es inmutable) |
+ | DELETE | `/api/v1/products/{id}` | Baja lógica |
++| GET | `/api/v1/products/{id}/stock` | Stock disponible y reservado |
++| POST | `/api/v1/products/{id}/stock/operations` | `RESERVE`, `RELEASE`, `RESTOCK` o `WRITE_OFF` |
++| GET | `/api/v1/products/{id}/stock/movements` | Historial de operaciones, de la más reciente a la más antigua |
+ 
+ Ejemplo:
+ 
+@@ -41,6 +44,8 @@ Ejemplo:
+ curl -X POST localhost:8080/api/v1/categories -H 'Content-Type: application/json' -d '{"name":"Electronics"}'
+ curl -X POST localhost:8080/api/v1/products -H 'Content-Type: application/json' \
+   -d '{"sku":"LAP-001","name":"Laptop","price":{"amount":1200,"currency":"USD"},"categoryId":1}'
++curl -X POST localhost:8080/api/v1/products/1/stock/operations -H 'Content-Type: application/json' \
++  -d '{"type":"RESTOCK","quantity":10}'
+ ```
+ 
+ ## Decisiones de diseño
+@@ -49,11 +54,15 @@ curl -X POST localhost:8080/api/v1/products -H 'Content-Type: application/json'
+ - **Tiempo:** el `Clock` se inyecta, así las pruebas controlan las fechas.
+ - **Bajas lógicas:** un producto no se borra, se desactiva; los pedidos futuros podrán seguir referenciándolo.
+ - **Orden:** solo se puede ordenar por propiedades permitidas, no por cualquier columna.
++- **Concurrencia en el stock:** bloqueo optimista (`@Version`) con hasta 10 reintentos fuera de la transacción. Se eligió sobre el bloqueo pesimista porque los conflictos sobre un mismo producto son poco frecuentes y no se retienen bloqueos en la base de datos. Una prueba de integración lanza 20 reservas simultáneas sobre 5 unidades y comprueba que nunca se vende de más.
++- **Operaciones de stock como tipo sellado:** `StockOperation` es una `sealed interface` con `switch` por patrones exhaustivo, así el compilador obliga a tratar cada operación nueva.
++- **Auditoría:** cada operación exitosa deja un `stock_movement` en la misma transacción.
++- **Módulos:** `inventory` solo usa la API pública de `catalog` (`ProductService`), nunca sus repositorios.
+ 
+ ## Hoja de ruta
+ 
+ - [x] Catálogo: categorías y productos
+-- [ ] Inventario: stock con control de concurrencia (`@Version`)
++- [x] Inventario: stock con control de concurrencia (`@Version`)
+ - [ ] Pedidos: crear, confirmar y cancelar
+ - [ ] Seguridad: JWT y roles
+ - [ ] OpenAPI, GitHub Actions y Dockerfile
+diff --git a/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/common/error/GlobalExceptionHandler.java b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/common/error/GlobalExceptionHandler.java
+index 0e11ca0..66a810a 100644
+--- a/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/common/error/GlobalExceptionHandler.java
++++ b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/common/error/GlobalExceptionHandler.java
+@@ -4,6 +4,7 @@ import java.util.LinkedHashMap;
+ import java.util.Map;
+ 
+ import org.springframework.dao.DataIntegrityViolationException;
++import org.springframework.dao.OptimisticLockingFailureException;
+ import org.springframework.http.HttpStatus;
+ import org.springframework.http.ProblemDetail;
+ import org.springframework.http.converter.HttpMessageNotReadableException;
+@@ -46,6 +47,11 @@ public class GlobalExceptionHandler {
+         return problem(HttpStatus.BAD_REQUEST, "Malformed request", "The request body is missing or is not valid JSON");
+     }
+ 
++    @ExceptionHandler(OptimisticLockingFailureException.class)
++    ProblemDetail handleOptimisticLock(OptimisticLockingFailureException ex) {
++        return problem(HttpStatus.CONFLICT, "Conflict", "The resource was modified concurrently, please retry");
++    }
++
+     /** Red de seguridad para carreras sobre restricciones únicas que la validación previa no detectó. */
+     @ExceptionHandler(DataIntegrityViolationException.class)
+     ProblemDetail handleDataIntegrity(DataIntegrityViolationException ex) {
+diff --git a/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/InventoryController.java b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/InventoryController.java
+new file mode 100644
+index 0000000..2fc5309
+--- /dev/null
++++ b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/InventoryController.java
+@@ -0,0 +1,38 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++import org.springframework.data.domain.Pageable;
++import org.springframework.web.bind.annotation.GetMapping;
++import org.springframework.web.bind.annotation.PathVariable;
++import org.springframework.web.bind.annotation.PostMapping;
++import org.springframework.web.bind.annotation.RequestBody;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RestController;
++
++import io.github.cesarurbinah.orderflow.common.PageResponse;
++import jakarta.validation.Valid;
++
++@RestController
++@RequestMapping("/api/v1/products/{productId}/stock")
++public class InventoryController {
++
++    private final InventoryService service;
++
++    public InventoryController(InventoryService service) {
++        this.service = service;
++    }
++
++    @GetMapping
++    public StockResponse get(@PathVariable Long productId) {
++        return service.get(productId);
++    }
++
++    @PostMapping("/operations")
++    public StockResponse apply(@PathVariable Long productId, @Valid @RequestBody StockOperationRequest request) {
++        return service.apply(productId, request.toOperation());
++    }
++
++    @GetMapping("/movements")
++    public PageResponse<StockMovementResponse> movements(@PathVariable Long productId, Pageable pageable) {
++        return service.movements(productId, pageable);
++    }
++}
+diff --git a/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/InventoryService.java b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/InventoryService.java
+new file mode 100644
+index 0000000..1d79153
+--- /dev/null
++++ b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/InventoryService.java
+@@ -0,0 +1,45 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++import org.springframework.dao.OptimisticLockingFailureException;
++import org.springframework.data.domain.Pageable;
++import org.springframework.stereotype.Service;
++
++import io.github.cesarurbinah.orderflow.common.PageResponse;
++import io.github.cesarurbinah.orderflow.common.error.ConflictException;
++
++/**
++ * Punto de entrada del módulo. Aplica una operación con bloqueo optimista y, si otra transacción
++ * se adelantó sobre el mismo producto, reintenta con datos frescos un número acotado de veces.
++ */
++@Service
++public class InventoryService {
++
++    static final int MAX_ATTEMPTS = 10;
++
++    private final StockTransactions transactions;
++
++    public InventoryService(StockTransactions transactions) {
++        this.transactions = transactions;
++    }
++
++    public StockResponse apply(Long productId, StockOperation operation) {
++        for (int attempt = 1; ; attempt++) {
++            try {
++                return transactions.apply(productId, operation);
++            } catch (OptimisticLockingFailureException e) {
++                if (attempt == MAX_ATTEMPTS) {
++                    throw new ConflictException("Stock of product " + productId
++                            + " is being modified concurrently, please retry");
++                }
++            }
++        }
++    }
++
++    public StockResponse get(Long productId) {
++        return transactions.get(productId);
++    }
++
++    public PageResponse<StockMovementResponse> movements(Long productId, Pageable pageable) {
++        return transactions.movements(productId, pageable);
++    }
++}
+diff --git a/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/OperationType.java b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/OperationType.java
+new file mode 100644
+index 0000000..4b9e0a9
+--- /dev/null
++++ b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/OperationType.java
+@@ -0,0 +1,28 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++import io.github.cesarurbinah.orderflow.inventory.StockOperation.Release;
++import io.github.cesarurbinah.orderflow.inventory.StockOperation.Reserve;
++import io.github.cesarurbinah.orderflow.inventory.StockOperation.Restock;
++import io.github.cesarurbinah.orderflow.inventory.StockOperation.WriteOff;
++
++public enum OperationType {
++    RESERVE, RELEASE, RESTOCK, WRITE_OFF;
++
++    public static OperationType of(StockOperation operation) {
++        return switch (operation) {
++            case Reserve r -> RESERVE;
++            case Release r -> RELEASE;
++            case Restock r -> RESTOCK;
++            case WriteOff w -> WRITE_OFF;
++        };
++    }
++
++    public StockOperation withQuantity(int quantity) {
++        return switch (this) {
++            case RESERVE -> new Reserve(quantity);
++            case RELEASE -> new Release(quantity);
++            case RESTOCK -> new Restock(quantity);
++            case WRITE_OFF -> new WriteOff(quantity);
++        };
++    }
++}
+diff --git a/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/Stock.java b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/Stock.java
+new file mode 100644
+index 0000000..daa6cc9
+--- /dev/null
++++ b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/Stock.java
+@@ -0,0 +1,100 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++import java.time.Instant;
++
++import io.github.cesarurbinah.orderflow.common.error.ConflictException;
++import io.github.cesarurbinah.orderflow.inventory.StockOperation.Release;
++import io.github.cesarurbinah.orderflow.inventory.StockOperation.Reserve;
++import io.github.cesarurbinah.orderflow.inventory.StockOperation.Restock;
++import io.github.cesarurbinah.orderflow.inventory.StockOperation.WriteOff;
++import jakarta.persistence.Column;
++import jakarta.persistence.Entity;
++import jakarta.persistence.Id;
++import jakarta.persistence.Table;
++import jakarta.persistence.Version;
++
++/**
++ * Existencias de un producto. La columna {@code version} activa el bloqueo optimista de JPA:
++ * si dos transacciones modifican la misma fila a la vez, la segunda falla en vez de pisar a la primera.
++ */
++@Entity
++@Table(name = "stock")
++public class Stock {
++
++    /** Tope de unidades por producto, para que los contadores enteros nunca se desborden. */
++    static final int MAX_UNITS = 1_000_000_000;
++
++    @Id
++    @Column(name = "product_id")
++    private Long productId;
++
++    @Column(nullable = false)
++    private int available;
++
++    @Column(nullable = false)
++    private int reserved;
++
++    @Version
++    private Long version;
++
++    @Column(name = "updated_at", nullable = false)
++    private Instant updatedAt;
++
++    protected Stock() { }
++
++    public Stock(Long productId, Instant now) {
++        this.productId = productId;
++        this.updatedAt = now;
++    }
++
++    public void apply(StockOperation operation, Instant now) {
++        switch (operation) {
++            case Reserve(int q) -> {
++                if (q > available) {
++                    throw new ConflictException(
++                            "Insufficient stock: " + available + " available, " + q + " requested");
++                }
++                available -= q;
++                reserved += q;
++            }
++            case Release(int q) -> {
++                if (q > reserved) {
++                    throw new ConflictException(
++                            "Cannot release " + q + " units: only " + reserved + " are reserved");
++                }
++                available += q;
++                reserved -= q;
++            }
++            case Restock(int q) -> {
++                if ((long) available + reserved + q > MAX_UNITS) {
++                    throw new ConflictException("Stock limit of " + MAX_UNITS + " units exceeded");
++                }
++                available += q;
++            }
++            case WriteOff(int q) -> {
++                if (q > available) {
++                    throw new ConflictException(
++                            "Cannot write off " + q + " units: only " + available + " are available");
++                }
++                available -= q;
++            }
++        }
++        this.updatedAt = now;
++    }
++
++    public Long getProductId() {
++        return productId;
++    }
++
++    public int getAvailable() {
++        return available;
++    }
++
++    public int getReserved() {
++        return reserved;
++    }
++
++    public Instant getUpdatedAt() {
++        return updatedAt;
++    }
++}
+diff --git a/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockMovement.java b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockMovement.java
+new file mode 100644
+index 0000000..6eda87d
+--- /dev/null
++++ b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockMovement.java
+@@ -0,0 +1,60 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++import java.time.Instant;
++
++import jakarta.persistence.Column;
++import jakarta.persistence.Entity;
++import jakarta.persistence.EnumType;
++import jakarta.persistence.Enumerated;
++import jakarta.persistence.GeneratedValue;
++import jakarta.persistence.GenerationType;
++import jakarta.persistence.Id;
++import jakarta.persistence.Table;
++
++/** Registro inmutable de cada operación aplicada al stock (auditoría). */
++@Entity
++@Table(name = "stock_movement")
++public class StockMovement {
++
++    @Id
++    @GeneratedValue(strategy = GenerationType.IDENTITY)
++    private Long id;
++
++    @Column(name = "product_id", nullable = false, updatable = false)
++    private Long productId;
++
++    @Enumerated(EnumType.STRING)
++    @Column(nullable = false, updatable = false, length = 20)
++    private OperationType operation;
++
++    @Column(nullable = false, updatable = false)
++    private int quantity;
++
++    @Column(name = "created_at", nullable = false, updatable = false)
++    private Instant createdAt;
++
++    protected StockMovement() { }
++
++    public StockMovement(Long productId, StockOperation operation, Instant now) {
++        this.productId = productId;
++        this.operation = OperationType.of(operation);
++        this.quantity = operation.quantity();
++        this.createdAt = now;
++    }
++
++    public Long getId() {
++        return id;
++    }
++
++    public OperationType getOperation() {
++        return operation;
++    }
++
++    public int getQuantity() {
++        return quantity;
++    }
++
++    public Instant getCreatedAt() {
++        return createdAt;
++    }
++}
+diff --git a/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockMovementRepository.java b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockMovementRepository.java
+new file mode 100644
+index 0000000..96ea575
+--- /dev/null
++++ b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockMovementRepository.java
+@@ -0,0 +1,10 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++import org.springframework.data.domain.Page;
++import org.springframework.data.domain.Pageable;
++import org.springframework.data.jpa.repository.JpaRepository;
++
++public interface StockMovementRepository extends JpaRepository<StockMovement, Long> {
++
++    Page<StockMovement> findByProductId(Long productId, Pageable pageable);
++}
+diff --git a/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockMovementResponse.java b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockMovementResponse.java
+new file mode 100644
+index 0000000..29f2c74
+--- /dev/null
++++ b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockMovementResponse.java
+@@ -0,0 +1,11 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++import java.time.Instant;
++
++public record StockMovementResponse(Long id, OperationType operation, int quantity, Instant createdAt) {
++
++    public static StockMovementResponse from(StockMovement movement) {
++        return new StockMovementResponse(movement.getId(), movement.getOperation(),
++                movement.getQuantity(), movement.getCreatedAt());
++    }
++}
+diff --git a/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockOperation.java b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockOperation.java
+new file mode 100644
+index 0000000..12f79c0
+--- /dev/null
++++ b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockOperation.java
+@@ -0,0 +1,46 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++/**
++ * Operaciones posibles sobre el stock de un producto. Al ser una interfaz sellada, el
++ * {@code switch} de {@link Stock#apply} es exhaustivo sin necesidad de {@code default}.
++ */
++public sealed interface StockOperation {
++
++    int quantity();
++
++    /** Aparta unidades disponibles para un pedido. */
++    record Reserve(int quantity) implements StockOperation {
++        public Reserve {
++            if (quantity <= 0) {
++                throw new IllegalArgumentException("quantity must be positive: " + quantity);
++            }
++        }
++    }
++
++    /** Devuelve unidades reservadas al stock disponible (pedido cancelado). */
++    record Release(int quantity) implements StockOperation {
++        public Release {
++            if (quantity <= 0) {
++                throw new IllegalArgumentException("quantity must be positive: " + quantity);
++            }
++        }
++    }
++
++    /** Ingresa unidades nuevas al stock disponible. */
++    record Restock(int quantity) implements StockOperation {
++        public Restock {
++            if (quantity <= 0) {
++                throw new IllegalArgumentException("quantity must be positive: " + quantity);
++            }
++        }
++    }
++
++    /** Da de baja unidades disponibles (daño, pérdida, caducidad). */
++    record WriteOff(int quantity) implements StockOperation {
++        public WriteOff {
++            if (quantity <= 0) {
++                throw new IllegalArgumentException("quantity must be positive: " + quantity);
++            }
++        }
++    }
++}
+diff --git a/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockOperationRequest.java b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockOperationRequest.java
+new file mode 100644
+index 0000000..d513e19
+--- /dev/null
++++ b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockOperationRequest.java
+@@ -0,0 +1,14 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++import jakarta.validation.constraints.Max;
++import jakarta.validation.constraints.Min;
++import jakarta.validation.constraints.NotNull;
++
++public record StockOperationRequest(
++        @NotNull OperationType type,
++        @Min(1) @Max(1_000_000) int quantity) {
++
++    public StockOperation toOperation() {
++        return type.withQuantity(quantity);
++    }
++}
+diff --git a/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockRepository.java b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockRepository.java
+new file mode 100644
+index 0000000..199608a
+--- /dev/null
++++ b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockRepository.java
+@@ -0,0 +1,6 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++import org.springframework.data.jpa.repository.JpaRepository;
++
++public interface StockRepository extends JpaRepository<Stock, Long> {
++}
+diff --git a/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockResponse.java b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockResponse.java
+new file mode 100644
+index 0000000..64aaae7
+--- /dev/null
++++ b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockResponse.java
+@@ -0,0 +1,15 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++import java.time.Instant;
++
++public record StockResponse(Long productId, int available, int reserved, Instant updatedAt) {
++
++    public static StockResponse from(Stock stock) {
++        return new StockResponse(stock.getProductId(), stock.getAvailable(), stock.getReserved(), stock.getUpdatedAt());
++    }
++
++    /** Un producto sin movimientos todavía no tiene fila de stock: se informa como cero. */
++    public static StockResponse empty(Long productId) {
++        return new StockResponse(productId, 0, 0, null);
++    }
++}
+diff --git a/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockTransactions.java b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockTransactions.java
+new file mode 100644
+index 0000000..61ff389
+--- /dev/null
++++ b/orderflow-api/src/main/java/io/github/cesarurbinah/orderflow/inventory/StockTransactions.java
+@@ -0,0 +1,70 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++import java.time.Clock;
++import java.time.Instant;
++
++import org.springframework.data.domain.PageRequest;
++import org.springframework.data.domain.Pageable;
++import org.springframework.data.domain.Sort;
++import org.springframework.stereotype.Component;
++import org.springframework.transaction.annotation.Transactional;
++
++import io.github.cesarurbinah.orderflow.catalog.ProductResponse;
++import io.github.cesarurbinah.orderflow.catalog.ProductService;
++import io.github.cesarurbinah.orderflow.common.PageResponse;
++import io.github.cesarurbinah.orderflow.common.error.ConflictException;
++import io.github.cesarurbinah.orderflow.inventory.StockOperation.Reserve;
++
++/**
++ * Cada método es UNA transacción. Vive en un bean aparte de {@link InventoryService} para que
++ * los reintentos ocurran fuera de la transacción: reintentar dentro de la misma no sirve, porque
++ * Hibernate seguiría con la entidad obsoleta.
++ */
++@Component
++@Transactional
++public class StockTransactions {
++
++    private final StockRepository stocks;
++    private final StockMovementRepository movements;
++    private final ProductService productService;
++    private final Clock clock;
++
++    public StockTransactions(StockRepository stocks, StockMovementRepository movements,
++            ProductService productService, Clock clock) {
++        this.stocks = stocks;
++        this.movements = movements;
++        this.productService = productService;
++        this.clock = clock;
++    }
++
++    public StockResponse apply(Long productId, StockOperation operation) {
++        ProductResponse product = productService.get(productId);
++        if (operation instanceof Reserve && !product.active()) {
++            throw new ConflictException("Product " + productId + " is inactive and cannot be reserved");
++        }
++        Instant now = clock.instant();
++        Stock stock = stocks.findById(productId).orElseGet(() -> new Stock(productId, now));
++        stock.apply(operation, now);
++        stocks.save(stock);
++        movements.save(new StockMovement(productId, operation, now));
++        return StockResponse.from(stock);
++    }
++
++    @Transactional(readOnly = true)
++    public StockResponse get(Long productId) {
++        productService.get(productId);
++        return stocks.findById(productId)
++                .map(StockResponse::from)
++                .orElseGet(() -> StockResponse.empty(productId));
++    }
++
++    @Transactional(readOnly = true)
++    public PageResponse<StockMovementResponse> movements(Long productId, Pageable pageable) {
++        productService.get(productId);
++        // Siempre del más reciente al más antiguo: el orden no lo decide el cliente.
++        Pageable newestFirst = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(),
++                Sort.by(Sort.Direction.DESC, "id"));
++        return PageResponse.from(movements.findByProductId(productId, newestFirst)
++                .map(StockMovementResponse::from));
++    }
++}
+diff --git a/orderflow-api/src/main/resources/db/migration/V3__create_stock.sql b/orderflow-api/src/main/resources/db/migration/V3__create_stock.sql
+new file mode 100644
+index 0000000..786e8aa
+--- /dev/null
++++ b/orderflow-api/src/main/resources/db/migration/V3__create_stock.sql
+@@ -0,0 +1,17 @@
++CREATE TABLE stock (
++    product_id BIGINT PRIMARY KEY REFERENCES product (id),
++    available INTEGER NOT NULL CHECK (available >= 0),
++    reserved INTEGER NOT NULL CHECK (reserved >= 0),
++    version BIGINT NOT NULL,
++    updated_at TIMESTAMP WITH TIME ZONE NOT NULL
++);
++
++CREATE TABLE stock_movement (
++    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++    product_id BIGINT NOT NULL REFERENCES product (id),
++    operation VARCHAR(20) NOT NULL,
++    quantity INTEGER NOT NULL CHECK (quantity > 0),
++    created_at TIMESTAMP WITH TIME ZONE NOT NULL
++);
++
++CREATE INDEX idx_stock_movement_product_id ON stock_movement (product_id, id DESC);
+diff --git a/orderflow-api/src/test/java/io/github/cesarurbinah/orderflow/inventory/InventoryApiIntegrationTest.java b/orderflow-api/src/test/java/io/github/cesarurbinah/orderflow/inventory/InventoryApiIntegrationTest.java
+new file mode 100644
+index 0000000..36080a9
+--- /dev/null
++++ b/orderflow-api/src/test/java/io/github/cesarurbinah/orderflow/inventory/InventoryApiIntegrationTest.java
+@@ -0,0 +1,210 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.concurrent.Callable;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.concurrent.Future;
++import java.util.concurrent.TimeUnit;
++
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.context.annotation.Import;
++import org.springframework.http.MediaType;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.web.servlet.MvcResult;
++import org.springframework.test.web.servlet.ResultActions;
++import org.springframework.test.web.servlet.setup.MockMvcBuilders;
++import org.springframework.web.context.WebApplicationContext;
++
++import io.github.cesarurbinah.orderflow.TestcontainersConfiguration;
++
++/** Recorre el inventario contra PostgreSQL real, incluida una prueba de concurrencia. */
++@SpringBootTest
++@Import(TestcontainersConfiguration.class)
++class InventoryApiIntegrationTest {
++
++    @Autowired
++    WebApplicationContext context;
++
++    MockMvc mockMvc;
++
++    @BeforeEach
++    void setUp() {
++        mockMvc = MockMvcBuilders.webAppContextSetup(context).build();
++    }
++
++    @Test
++    void productWithoutMovementsReportsZeroStock() throws Exception {
++        long productId = createProduct();
++
++        mockMvc.perform(get(stockUrl(productId)))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.available").value(0))
++                .andExpect(jsonPath("$.reserved").value(0));
++    }
++
++    @Test
++    void restockReserveAndReleaseUpdateTheCounters() throws Exception {
++        long productId = createProduct();
++
++        operate(productId, "RESTOCK", 10).andExpect(status().isOk())
++                .andExpect(jsonPath("$.available").value(10));
++        operate(productId, "RESERVE", 4).andExpect(status().isOk())
++                .andExpect(jsonPath("$.available").value(6))
++                .andExpect(jsonPath("$.reserved").value(4));
++        operate(productId, "RELEASE", 1).andExpect(status().isOk())
++                .andExpect(jsonPath("$.available").value(7))
++                .andExpect(jsonPath("$.reserved").value(3));
++        operate(productId, "WRITE_OFF", 2).andExpect(status().isOk())
++                .andExpect(jsonPath("$.available").value(5));
++
++        mockMvc.perform(get(stockUrl(productId)))
++                .andExpect(jsonPath("$.available").value(5))
++                .andExpect(jsonPath("$.reserved").value(3));
++    }
++
++    @Test
++    void reservingMoreThanAvailableReturnsConflict() throws Exception {
++        long productId = createProduct();
++        operate(productId, "RESTOCK", 2).andExpect(status().isOk());
++
++        operate(productId, "RESERVE", 3).andExpect(status().isConflict());
++
++        mockMvc.perform(get(stockUrl(productId)))
++                .andExpect(jsonPath("$.available").value(2))
++                .andExpect(jsonPath("$.reserved").value(0));
++    }
++
++    @Test
++    void unknownProductReturnsNotFound() throws Exception {
++        operate(999999L, "RESTOCK", 1).andExpect(status().isNotFound());
++        mockMvc.perform(get(stockUrl(999999L))).andExpect(status().isNotFound());
++    }
++
++    @Test
++    void invalidOperationsAreRejected() throws Exception {
++        long productId = createProduct();
++
++        operate(productId, "RESTOCK", 0).andExpect(status().isBadRequest());
++        rawOperation(productId, "{\"type\":\"STEAL\",\"quantity\":1}").andExpect(status().isBadRequest());
++        rawOperation(productId, "{\"quantity\":1}").andExpect(status().isBadRequest());
++    }
++
++    @Test
++    void inactiveProductsCannotBeReserved() throws Exception {
++        long productId = createProduct();
++        operate(productId, "RESTOCK", 5).andExpect(status().isOk());
++        mockMvc.perform(delete("/api/v1/products/" + productId)).andExpect(status().isNoContent());
++
++        operate(productId, "RESERVE", 1).andExpect(status().isConflict());
++        operate(productId, "RESTOCK", 1).andExpect(status().isOk());
++    }
++
++    @Test
++    void movementsAreRecordedNewestFirst() throws Exception {
++        long productId = createProduct();
++        operate(productId, "RESTOCK", 10).andExpect(status().isOk());
++        operate(productId, "RESERVE", 3).andExpect(status().isOk());
++        operate(productId, "RESERVE", 99).andExpect(status().isConflict()); // fallida: no se registra
++
++        mockMvc.perform(get(stockUrl(productId) + "/movements"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.totalElements").value(2))
++                .andExpect(jsonPath("$.content[0].operation").value("RESERVE"))
++                .andExpect(jsonPath("$.content[0].quantity").value(3))
++                .andExpect(jsonPath("$.content[1].operation").value("RESTOCK"));
++    }
++
++    /**
++     * 20 clientes intentan reservar 1 unidad a la vez de un producto con solo 5.
++     * Sin control de concurrencia se vendería más de lo que hay; con bloqueo optimista
++     * exactamente 5 tienen éxito y el stock nunca queda negativo.
++     */
++    @Test
++    void concurrentReservationsNeverOversell() throws Exception {
++        long productId = createProduct();
++        operate(productId, "RESTOCK", 5).andExpect(status().isOk());
++
++        int clients = 20;
++        ExecutorService pool = Executors.newFixedThreadPool(clients);
++        CountDownLatch ready = new CountDownLatch(clients);
++        CountDownLatch start = new CountDownLatch(1);
++        List<Future<Integer>> responses = new ArrayList<>();
++        for (int i = 0; i < clients; i++) {
++            Callable<Integer> reserveOne = () -> {
++                ready.countDown();
++                start.await();
++                return operate(productId, "RESERVE", 1).andReturn().getResponse().getStatus();
++            };
++            responses.add(pool.submit(reserveOne));
++        }
++        ready.await();
++        start.countDown();
++
++        int succeeded = 0;
++        int conflicts = 0;
++        for (Future<Integer> response : responses) {
++            int httpStatus = response.get(60, TimeUnit.SECONDS);
++            if (httpStatus == 200) {
++                succeeded++;
++            } else if (httpStatus == 409) {
++                conflicts++;
++            }
++        }
++        pool.shutdown();
++
++        assertThat(succeeded).isEqualTo(5);
++        assertThat(conflicts).isEqualTo(clients - 5);
++        mockMvc.perform(get(stockUrl(productId)))
++                .andExpect(jsonPath("$.available").value(0))
++                .andExpect(jsonPath("$.reserved").value(5));
++    }
++
++    // ---- helpers ----
++
++    private static String stockUrl(long productId) {
++        return "/api/v1/products/" + productId + "/stock";
++    }
++
++    private ResultActions operate(long productId, String type, int quantity) throws Exception {
++        return rawOperation(productId, "{\"type\":\"%s\",\"quantity\":%d}".formatted(type, quantity));
++    }
++
++    private ResultActions rawOperation(long productId, String json) throws Exception {
++        return mockMvc.perform(post(stockUrl(productId) + "/operations")
++                .contentType(MediaType.APPLICATION_JSON).content(json));
++    }
++
++    private long createProduct() throws Exception {
++        String suffix = Long.toString(System.nanoTime());
++        MvcResult category = mockMvc.perform(post("/api/v1/categories").contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"name\":\"Inventory-%s\"}".formatted(suffix)))
++                .andExpect(status().isCreated()).andExpect(header().exists("Location")).andReturn();
++        long categoryId = idFrom(category.getResponse().getHeader("Location"));
++
++        MvcResult product = mockMvc.perform(post("/api/v1/products").contentType(MediaType.APPLICATION_JSON)
++                        .content("""
++                                {"sku":"INV-%s","name":"Inventory test product",
++                                 "price":{"amount":10,"currency":"USD"},"categoryId":%d}
++                                """.formatted(suffix, categoryId)))
++                .andExpect(status().isCreated()).andExpect(header().exists("Location")).andReturn();
++        return idFrom(product.getResponse().getHeader("Location"));
++    }
++
++    private static long idFrom(String location) {
++        return Long.parseLong(location.substring(location.lastIndexOf('/') + 1));
++    }
++}
+diff --git a/orderflow-api/src/test/java/io/github/cesarurbinah/orderflow/inventory/InventoryServiceTest.java b/orderflow-api/src/test/java/io/github/cesarurbinah/orderflow/inventory/InventoryServiceTest.java
+new file mode 100644
+index 0000000..f615e33
+--- /dev/null
++++ b/orderflow-api/src/test/java/io/github/cesarurbinah/orderflow/inventory/InventoryServiceTest.java
+@@ -0,0 +1,73 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++import static org.mockito.Mockito.times;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.extension.ExtendWith;
++import org.mockito.Mock;
++import org.mockito.junit.jupiter.MockitoExtension;
++import org.springframework.dao.OptimisticLockingFailureException;
++
++import io.github.cesarurbinah.orderflow.common.error.ConflictException;
++import io.github.cesarurbinah.orderflow.inventory.StockOperation.Reserve;
++
++@ExtendWith(MockitoExtension.class)
++class InventoryServiceTest {
++
++    @Mock
++    StockTransactions transactions;
++
++    InventoryService service;
++
++    StockOperation reserveOne = new Reserve(1);
++    StockResponse ok = new StockResponse(1L, 4, 1, null);
++
++    @BeforeEach
++    void setUp() {
++        service = new InventoryService(transactions);
++    }
++
++    @Test
++    void returnsTheResultWhenThereIsNoContention() {
++        when(transactions.apply(1L, reserveOne)).thenReturn(ok);
++
++        assertThat(service.apply(1L, reserveOne)).isEqualTo(ok);
++        verify(transactions, times(1)).apply(1L, reserveOne);
++    }
++
++    @Test
++    void retriesWhenAnotherTransactionModifiedTheStockFirst() {
++        when(transactions.apply(1L, reserveOne))
++                .thenThrow(new OptimisticLockingFailureException("stale"))
++                .thenThrow(new OptimisticLockingFailureException("stale"))
++                .thenReturn(ok);
++
++        assertThat(service.apply(1L, reserveOne)).isEqualTo(ok);
++        verify(transactions, times(3)).apply(1L, reserveOne);
++    }
++
++    @Test
++    void givesUpAfterTheMaximumNumberOfAttempts() {
++        when(transactions.apply(1L, reserveOne)).thenThrow(new OptimisticLockingFailureException("stale"));
++
++        assertThatThrownBy(() -> service.apply(1L, reserveOne))
++                .isInstanceOf(ConflictException.class)
++                .hasMessageContaining("concurrently");
++        verify(transactions, times(InventoryService.MAX_ATTEMPTS)).apply(1L, reserveOne);
++    }
++
++    @Test
++    void doesNotRetryBusinessErrors() {
++        when(transactions.apply(1L, reserveOne)).thenThrow(new ConflictException("Insufficient stock"));
++
++        assertThatThrownBy(() -> service.apply(1L, reserveOne))
++                .isInstanceOf(ConflictException.class)
++                .hasMessageContaining("Insufficient stock");
++        verify(transactions, times(1)).apply(1L, reserveOne);
++    }
++}
+diff --git a/orderflow-api/src/test/java/io/github/cesarurbinah/orderflow/inventory/StockTest.java b/orderflow-api/src/test/java/io/github/cesarurbinah/orderflow/inventory/StockTest.java
+new file mode 100644
+index 0000000..b6f6a93
+--- /dev/null
++++ b/orderflow-api/src/test/java/io/github/cesarurbinah/orderflow/inventory/StockTest.java
+@@ -0,0 +1,125 @@
++package io.github.cesarurbinah.orderflow.inventory;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++import java.time.Instant;
++
++import org.junit.jupiter.api.Test;
++
++import io.github.cesarurbinah.orderflow.common.error.ConflictException;
++import io.github.cesarurbinah.orderflow.inventory.StockOperation.Release;
++import io.github.cesarurbinah.orderflow.inventory.StockOperation.Reserve;
++import io.github.cesarurbinah.orderflow.inventory.StockOperation.Restock;
++import io.github.cesarurbinah.orderflow.inventory.StockOperation.WriteOff;
++
++class StockTest {
++
++    static final Instant T0 = Instant.parse("2026-01-15T10:00:00Z");
++    static final Instant T1 = Instant.parse("2026-01-15T11:00:00Z");
++
++    Stock stock = new Stock(1L, T0);
++
++    private Stock stockWith(int available, int reserved) {
++        Stock s = new Stock(1L, T0);
++        if (available + reserved > 0) {
++            s.apply(new Restock(available + reserved), T0);
++        }
++        if (reserved > 0) {
++            s.apply(new Reserve(reserved), T0);
++        }
++        return s;
++    }
++
++    @Test
++    void newStockIsEmpty() {
++        assertThat(stock.getAvailable()).isZero();
++        assertThat(stock.getReserved()).isZero();
++    }
++
++    @Test
++    void restockIncreasesAvailableAndTouchesTheTimestamp() {
++        stock.apply(new Restock(10), T1);
++
++        assertThat(stock.getAvailable()).isEqualTo(10);
++        assertThat(stock.getReserved()).isZero();
++        assertThat(stock.getUpdatedAt()).isEqualTo(T1);
++    }
++
++    @Test
++    void reserveMovesUnitsFromAvailableToReserved() {
++        Stock s = stockWith(10, 0);
++
++        s.apply(new Reserve(4), T1);
++
++        assertThat(s.getAvailable()).isEqualTo(6);
++        assertThat(s.getReserved()).isEqualTo(4);
++    }
++
++    @Test
++    void reserveMoreThanAvailableFailsAndLeavesStockUntouched() {
++        Stock s = stockWith(3, 0);
++
++        assertThatThrownBy(() -> s.apply(new Reserve(4), T1))
++                .isInstanceOf(ConflictException.class)
++                .hasMessageContaining("Insufficient stock");
++        assertThat(s.getAvailable()).isEqualTo(3);
++        assertThat(s.getReserved()).isZero();
++        assertThat(s.getUpdatedAt()).isEqualTo(T0);
++    }
++
++    @Test
++    void releaseReturnsReservedUnitsToAvailable() {
++        Stock s = stockWith(6, 4);
++
++        s.apply(new Release(3), T1);
++
++        assertThat(s.getAvailable()).isEqualTo(9);
++        assertThat(s.getReserved()).isEqualTo(1);
++    }
++
++    @Test
++    void releaseMoreThanReservedFails() {
++        Stock s = stockWith(6, 4);
++
++        assertThatThrownBy(() -> s.apply(new Release(5), T1))
++                .isInstanceOf(ConflictException.class);
++    }
++
++    @Test
++    void writeOffRemovesAvailableUnitsOnly() {
++        Stock s = stockWith(6, 4);
++
++        s.apply(new WriteOff(6), T1);
++
++        assertThat(s.getAvailable()).isZero();
++        assertThat(s.getReserved()).isEqualTo(4);
++        assertThatThrownBy(() -> s.apply(new WriteOff(1), T1))
++                .isInstanceOf(ConflictException.class);
++    }
++
++    @Test
++    void restockBeyondTheUnitLimitFails() {
++        assertThatThrownBy(() -> stock.apply(new Restock(Stock.MAX_UNITS + 1), T1))
++                .isInstanceOf(ConflictException.class);
++    }
++
++    @Test
++    void operationsRejectNonPositiveQuantities() {
++        assertThatThrownBy(() -> new Reserve(0)).isInstanceOf(IllegalArgumentException.class);
++        assertThatThrownBy(() -> new Release(-1)).isInstanceOf(IllegalArgumentException.class);
++        assertThatThrownBy(() -> new Restock(0)).isInstanceOf(IllegalArgumentException.class);
++        assertThatThrownBy(() -> new WriteOff(-5)).isInstanceOf(IllegalArgumentException.class);
++    }
++
++    @Test
++    void reserveFollowedByReleaseRestoresTheOriginalStock() {
++        Stock s = stockWith(10, 0);
++
++        s.apply(new Reserve(7), T1);
++        s.apply(new Release(7), T1);
++
++        assertThat(s.getAvailable()).isEqualTo(10);
++        assertThat(s.getReserved()).isZero();
++    }
++}
+diff --git a/pom.xml b/pom.xml
+new file mode 100644
+index 0000000..beedd6e
+--- /dev/null
++++ b/pom.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
++		 xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
++	<modelVersion>4.0.0</modelVersion>
++
++	<groupId>io.github.cesarurbinah.orderflow</groupId>
++	<artifactId>orderflow</artifactId>
++	<version>0.0.1-SNAPSHOT</version>
++	<packaging>pom</packaging>
++	<name>orderflow</name>
++	<description>API de catálogo, inventario y pedidos (monolito modular)</description>
++
++	<modules>
++		<module>orderflow-api</module>
++	</modules>
++</project>
