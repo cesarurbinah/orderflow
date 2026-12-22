@@ -1,8 +1,32 @@
 # OrderFlow
 
+[![CI](https://github.com/cesarurbinah/orderflow/actions/workflows/ci.yml/badge.svg)](https://github.com/cesarurbinah/orderflow/actions/workflows/ci.yml)
+
 API REST de catálogo, inventario y pedidos con Java 21 y Spring Boot, construida como **monolito modular**: un solo servicio desplegable, con un paquete por módulo (`catalog`, `inventory` y `orders`) y una capa `common` compartida.
 
-> Estado: en construcción. Implementados catálogo, inventario, pedidos y seguridad; falta la entrega.
+## Pruébalo
+
+Solo necesitas Docker:
+
+```bash
+cd orderflow-api
+ORDERFLOW_ADMIN_EMAIL=admin@orderflow.local ORDERFLOW_ADMIN_PASSWORD='change-me-please' \
+  docker compose -f compose.full.yaml up --build
+```
+
+Abre <http://localhost:8080/swagger-ui.html>, inicia sesión en `/api/v1/auth/login` y pega el token en **Authorize**.
+
+## Arquitectura
+
+```mermaid
+flowchart LR
+    client([Cliente HTTP]) --> security[security<br/>JWT y roles]
+    security --> catalog & inventory & orders
+    orders --> inventory
+    orders --> catalog
+    inventory --> catalog
+    catalog & inventory & orders & security --> db[(PostgreSQL)]
+```
 
 ## Stack
 
@@ -11,8 +35,9 @@ API REST de catálogo, inventario y pedidos con Java 21 y Spring Boot, construid
 - Spring Security con JWT (HS256) y roles `ADMIN` / `CUSTOMER`
 - Errores en formato `ProblemDetail` (RFC 9457)
 - JUnit 5, Mockito, AssertJ y Testcontainers
+- OpenAPI con Swagger UI, Docker multietapa y GitHub Actions
 
-## Cómo ejecutarlo
+## Desarrollo
 
 Requisitos: JDK 21 y Docker.
 
@@ -99,11 +124,3 @@ curl -X POST localhost:8080/api/v1/orders -H "Authorization: Bearer $TOKEN" -H '
 - **Pedidos ajenos:** responden 404, igual que los inexistentes, para no revelar qué identificadores existen.
 - **Registro:** siempre crea un `CUSTOMER`; el primer `ADMIN` sale de variables de entorno.
 - **Pendiente:** no hay límite de intentos de inicio de sesión ni refresh tokens.
-
-## Hoja de ruta
-
-- [x] Catálogo: categorías y productos
-- [x] Inventario: stock con control de concurrencia (`@Version`)
-- [x] Pedidos: crear, confirmar y cancelar
-- [x] Seguridad: JWT y roles
-- [ ] OpenAPI, GitHub Actions y Dockerfile

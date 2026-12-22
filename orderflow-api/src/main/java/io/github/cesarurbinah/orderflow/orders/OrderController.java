@@ -2,6 +2,7 @@ package io.github.cesarurbinah.orderflow.orders;
 
 import java.net.URI;
 
+import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -44,7 +45,7 @@ public class OrderController {
     }
 
     @GetMapping
-    public PageResponse<OrderResponse> list(@RequestParam(required = false) OrderStatus status, Pageable pageable,
+    public PageResponse<OrderResponse> list(@RequestParam(required = false) OrderStatus status, @ParameterObject Pageable pageable,
             @AuthenticationPrincipal Jwt jwt) {
         return service.list(status, pageable, CurrentUser.from(jwt));
     }

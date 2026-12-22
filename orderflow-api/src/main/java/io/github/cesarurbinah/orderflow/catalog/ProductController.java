@@ -2,6 +2,7 @@ package io.github.cesarurbinah.orderflow.catalog;
 
 import java.net.URI;
 
+import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.http.ResponseEntity;
@@ -40,7 +41,7 @@ public class ProductController {
     @GetMapping
     public PageResponse<ProductResponse> list(
             @RequestParam(required = false) Long categoryId,
-            @PageableDefault(size = 20, sort = "id") Pageable pageable) {
+            @ParameterObject @PageableDefault(size = 20, sort = "id") Pageable pageable) {
         return service.list(categoryId, pageable);
     }
 

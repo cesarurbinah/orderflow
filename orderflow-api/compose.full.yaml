@@ -1,0 +1,34 @@
+# API + base de datos en contenedores. Para desarrollar se usa compose.yaml.
+name: orderflow-full
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: orderflow
+      POSTGRES_USER: orderflow
+      POSTGRES_PASSWORD: orderflow
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orderflow -d orderflow"]
+      interval: 5s
+      retries: 10
+    volumes:
+      - full-data:/var/lib/postgresql/data
+
+  api:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orderflow
+      SPRING_DATASOURCE_USERNAME: orderflow
+      SPRING_DATASOURCE_PASSWORD: orderflow
+      ORDERFLOW_JWT_SECRET: ${ORDERFLOW_JWT_SECRET:-}
+      ORDERFLOW_ADMIN_EMAIL: ${ORDERFLOW_ADMIN_EMAIL:-}
+      ORDERFLOW_ADMIN_PASSWORD: ${ORDERFLOW_ADMIN_PASSWORD:-}
+    ports:
+      - "8080:8080"
+
+volumes:
+  full-data:

@@ -1,5 +1,6 @@
 package io.github.cesarurbinah.orderflow.inventory;
 
+import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.data.domain.Pageable;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -32,7 +33,7 @@ public class InventoryController {
     }
 
     @GetMapping("/movements")
-    public PageResponse<StockMovementResponse> movements(@PathVariable Long productId, Pageable pageable) {
+    public PageResponse<StockMovementResponse> movements(@PathVariable Long productId, @ParameterObject Pageable pageable) {
         return service.movements(productId, pageable);
     }
 }
