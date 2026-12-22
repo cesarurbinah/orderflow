@@ -43,6 +43,10 @@ public class PurchaseOrder {
     @Column(nullable = false, length = 3)
     private Currency currency;
 
+    /** Dueño del pedido. Solo es nulo en pedidos anteriores a la existencia de usuarios. */
+    @Column(name = "customer_id", updatable = false)
+    private Long customerId;
+
     /** Ordenadas por producto para que todas las transacciones bloqueen el stock en el mismo orden. */
     @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("productId")
@@ -61,7 +65,8 @@ public class PurchaseOrder {
 
     protected PurchaseOrder() { }
 
-    public PurchaseOrder(Currency currency, Instant now) {
+    public PurchaseOrder(Long customerId, Currency currency, Instant now) {
+        this.customerId = customerId;
         this.status = OrderStatus.PENDING;
         this.currency = currency;
         this.totalAmount = BigDecimal.ZERO;
@@ -101,6 +106,10 @@ public class PurchaseOrder {
 
     public Long getId() {
         return id;
+    }
+
+    public Long getCustomerId() {
+        return customerId;
     }
 
     public OrderStatus getStatus() {

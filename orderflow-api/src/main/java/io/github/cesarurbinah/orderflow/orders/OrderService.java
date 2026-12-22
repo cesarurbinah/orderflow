@@ -5,6 +5,7 @@ import org.springframework.stereotype.Service;
 
 import io.github.cesarurbinah.orderflow.common.OptimisticRetry;
 import io.github.cesarurbinah.orderflow.common.PageResponse;
+import io.github.cesarurbinah.orderflow.security.CurrentUser;
 
 /** Los reintentos envuelven la transacción completa del pedido, no cada reserva por separado. */
 @Service
@@ -16,23 +17,23 @@ public class OrderService {
         this.transactions = transactions;
     }
 
-    public OrderResponse create(OrderRequest request) {
-        return OptimisticRetry.execute(() -> transactions.create(request));
+    public OrderResponse create(OrderRequest request, CurrentUser user) {
+        return OptimisticRetry.execute(() -> transactions.create(request, user.id()));
     }
 
     public OrderResponse confirm(Long id) {
         return OptimisticRetry.execute(() -> transactions.confirm(id));
     }
 
-    public OrderResponse cancel(Long id) {
-        return OptimisticRetry.execute(() -> transactions.cancel(id));
+    public OrderResponse cancel(Long id, CurrentUser user) {
+        return OptimisticRetry.execute(() -> transactions.cancel(id, user));
     }
 
-    public OrderResponse get(Long id) {
-        return transactions.get(id);
+    public OrderResponse get(Long id, CurrentUser user) {
+        return transactions.get(id, user);
     }
 
-    public PageResponse<OrderResponse> list(OrderStatus status, Pageable pageable) {
-        return transactions.list(status, pageable);
+    public PageResponse<OrderResponse> list(OrderStatus status, Pageable pageable, CurrentUser user) {
+        return transactions.list(status, pageable, user);
     }
 }

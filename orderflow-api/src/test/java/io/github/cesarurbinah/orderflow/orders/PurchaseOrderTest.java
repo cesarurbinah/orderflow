@@ -17,7 +17,7 @@ class PurchaseOrderTest {
     static final Instant T0 = Instant.parse("2026-01-15T10:00:00Z");
     static final Instant T1 = Instant.parse("2026-01-15T11:00:00Z");
 
-    PurchaseOrder order = new PurchaseOrder(Currency.getInstance("USD"), T0);
+    PurchaseOrder order = new PurchaseOrder(1L, Currency.getInstance("USD"), T0);
 
     @Test
     void newOrderIsPendingWithZeroTotal() {

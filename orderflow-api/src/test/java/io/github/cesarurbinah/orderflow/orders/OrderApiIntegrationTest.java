@@ -1,6 +1,7 @@
 package io.github.cesarurbinah.orderflow.orders;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -29,7 +31,11 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
+import io.github.cesarurbinah.orderflow.TestAuth;
 import io.github.cesarurbinah.orderflow.TestcontainersConfiguration;
+import io.github.cesarurbinah.orderflow.security.AppUserRepository;
+import io.github.cesarurbinah.orderflow.security.Role;
+import io.github.cesarurbinah.orderflow.security.TokenService;
 
 /** El flujo completo de un pedido contra PostgreSQL real. */
 @SpringBootTest
@@ -39,13 +45,22 @@ class OrderApiIntegrationTest {
     @Autowired
     WebApplicationContext context;
 
+    @Autowired
+    AppUserRepository users;
+
+    @Autowired
+    TokenService tokens;
+
     MockMvc mockMvc;
 
     long categoryId;
 
     @BeforeEach
     void setUp() throws Exception {
-        mockMvc = MockMvcBuilders.webAppContextSetup(context).build();
+        mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                .apply(springSecurity())
+                .defaultRequest(get("/").header(HttpHeaders.AUTHORIZATION, TestAuth.bearer(users, tokens, Role.ADMIN)))
+                .build();
         categoryId = createCategory();
     }
 

@@ -2,12 +2,13 @@
 
 API REST de catálogo, inventario y pedidos con Java 21 y Spring Boot, construida como **monolito modular**: un solo servicio desplegable, con un paquete por módulo (`catalog`, `inventory` y `orders`) y una capa `common` compartida.
 
-> Estado: en construcción. Implementados catálogo, inventario y pedidos; faltan seguridad y entrega.
+> Estado: en construcción. Implementados catálogo, inventario, pedidos y seguridad; falta la entrega.
 
 ## Stack
 
 - Java 21, Spring Boot, Spring Data JPA, Bean Validation
 - PostgreSQL 17 con migraciones Flyway (Hibernate solo valida el esquema)
+- Spring Security con JWT (HS256) y roles `ADMIN` / `CUSTOMER`
 - Errores en formato `ProblemDetail` (RFC 9457)
 - JUnit 5, Mockito, AssertJ y Testcontainers
 
@@ -20,6 +21,30 @@ cd orderflow-api
 ./mvnw spring-boot:run   # Spring Boot levanta PostgreSQL con compose.yaml
 ./mvnw verify            # pruebas unitarias y de integración (Testcontainers)
 ```
+
+## Autenticación y permisos
+
+Los secretos se leen de variables de entorno; ninguno está en el repositorio.
+
+| Variable | Para qué |
+|----------|----------|
+| `ORDERFLOW_JWT_SECRET` | Clave de firma (mínimo 32 bytes). Sin ella se genera una aleatoria en cada arranque. |
+| `ORDERFLOW_ADMIN_EMAIL` / `ORDERFLOW_ADMIN_PASSWORD` | Crea el primer administrador al arrancar. |
+
+```bash
+ORDERFLOW_ADMIN_EMAIL=admin@orderflow.local ORDERFLOW_ADMIN_PASSWORD='change-me-please' ./mvnw spring-boot:run
+
+TOKEN=$(curl -s -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"admin@orderflow.local","password":"change-me-please"}' | jq -r .accessToken)
+```
+
+| Operación | Anónimo | CUSTOMER | ADMIN |
+|-----------|:-------:|:--------:|:-----:|
+| Registrarse e iniciar sesión | ✓ | ✓ | ✓ |
+| Leer el catálogo | ✓ | ✓ | ✓ |
+| Modificar el catálogo y el stock | | | ✓ |
+| Crear, ver y cancelar pedidos | | solo los propios | todos |
+| Confirmar pedidos | | | ✓ |
 
 ## API (v1)
 
@@ -39,18 +64,19 @@ cd orderflow-api
 | GET | `/api/v1/products/{id}/stock/movements` | Historial de operaciones, de la más reciente a la más antigua |
 | POST | `/api/v1/orders` | Crear pedido (reserva el stock de todas las líneas) |
 | GET | `/api/v1/orders?status=` · `/{id}` | Listar / consultar |
+| POST | `/api/v1/auth/register` · `/login` | Crear cuenta / obtener token |
 | POST | `/api/v1/orders/{id}/confirm` | Confirmar (despacha lo reservado) |
 | POST | `/api/v1/orders/{id}/cancel` | Cancelar (libera lo reservado) |
 
-Ejemplo:
+Ejemplo (las escrituras requieren `-H "Authorization: Bearer $TOKEN"`):
 
 ```bash
-curl -X POST localhost:8080/api/v1/categories -H 'Content-Type: application/json' -d '{"name":"Electronics"}'
-curl -X POST localhost:8080/api/v1/products -H 'Content-Type: application/json' \
+curl -X POST localhost:8080/api/v1/categories -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"name":"Electronics"}'
+curl -X POST localhost:8080/api/v1/products -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"sku":"LAP-001","name":"Laptop","price":{"amount":1200,"currency":"USD"},"categoryId":1}'
-curl -X POST localhost:8080/api/v1/products/1/stock/operations -H 'Content-Type: application/json' \
+curl -X POST localhost:8080/api/v1/products/1/stock/operations -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"type":"RESTOCK","quantity":10}'
-curl -X POST localhost:8080/api/v1/orders -H 'Content-Type: application/json' \
+curl -X POST localhost:8080/api/v1/orders -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"lines":[{"productId":1,"quantity":2}]}'
 ```
 
@@ -69,11 +95,15 @@ curl -X POST localhost:8080/api/v1/orders -H 'Content-Type: application/json' \
 - **Precio congelado:** cada línea guarda el precio del momento de la compra.
 - **Stock protegido:** reservar, liberar y despachar solo ocurre a través de pedidos.
 - **Módulos:** `orders` e `inventory` usan los servicios de otros módulos, nunca sus repositorios.
+- **Sesiones:** la API no guarda estado; por eso CSRF está desactivado.
+- **Pedidos ajenos:** responden 404, igual que los inexistentes, para no revelar qué identificadores existen.
+- **Registro:** siempre crea un `CUSTOMER`; el primer `ADMIN` sale de variables de entorno.
+- **Pendiente:** no hay límite de intentos de inicio de sesión ni refresh tokens.
 
 ## Hoja de ruta
 
 - [x] Catálogo: categorías y productos
 - [x] Inventario: stock con control de concurrencia (`@Version`)
 - [x] Pedidos: crear, confirmar y cancelar
-- [ ] Seguridad: JWT y roles
+- [x] Seguridad: JWT y roles
 - [ ] OpenAPI, GitHub Actions y Dockerfile

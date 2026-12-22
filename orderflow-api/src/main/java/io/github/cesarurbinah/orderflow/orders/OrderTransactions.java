@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.Currency;
 import java.util.List;
+import java.util.Objects;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -23,6 +24,7 @@ import io.github.cesarurbinah.orderflow.inventory.StockOperation.Dispatch;
 import io.github.cesarurbinah.orderflow.inventory.StockOperation.Release;
 import io.github.cesarurbinah.orderflow.inventory.StockOperation.Reserve;
 import io.github.cesarurbinah.orderflow.inventory.StockTransactions;
+import io.github.cesarurbinah.orderflow.security.CurrentUser;
 
 /**
  * Cada método es una sola transacción que abarca el pedido y el stock de todas sus líneas:
@@ -45,7 +47,7 @@ public class OrderTransactions {
         this.clock = clock;
     }
 
-    public OrderResponse create(OrderRequest request) {
+    public OrderResponse create(OrderRequest request, Long customerId) {
         List<OrderLineRequest> requested = request.lines().stream()
                 .sorted(Comparator.comparing(OrderLineRequest::productId))
                 .toList();
@@ -60,7 +62,7 @@ public class OrderTransactions {
             Money unitPrice = new Money(product.price().amount(),
                     Currency.getInstance(product.price().currency()));
             if (order == null) {
-                order = new PurchaseOrder(unitPrice.currency(), now);
+                order = new PurchaseOrder(customerId, unitPrice.currency(), now);
             }
             order.addLine(product.id(), product.sku(), product.name(), line.quantity(), unitPrice);
             stock.apply(product.id(), new Reserve(line.quantity()));
@@ -75,26 +77,40 @@ public class OrderTransactions {
         return OrderResponse.from(order);
     }
 
-    public OrderResponse cancel(Long id) {
-        PurchaseOrder order = find(id);
+    public OrderResponse cancel(Long id, CurrentUser user) {
+        PurchaseOrder order = findVisibleTo(id, user);
         order.cancel(clock.instant());
         order.getLines().forEach(line -> stock.apply(line.getProductId(), new Release(line.getQuantity())));
         return OrderResponse.from(order);
     }
 
     @Transactional(readOnly = true)
-    public OrderResponse get(Long id) {
-        return OrderResponse.from(find(id));
+    public OrderResponse get(Long id, CurrentUser user) {
+        return OrderResponse.from(findVisibleTo(id, user));
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<OrderResponse> list(OrderStatus status, Pageable pageable) {
+    public PageResponse<OrderResponse> list(OrderStatus status, Pageable pageable, CurrentUser user) {
         Pageable newestFirst = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(),
                 Sort.by(Sort.Direction.DESC, "id"));
-        Page<PurchaseOrder> page = status == null
-                ? orders.findAll(newestFirst)
-                : orders.findByStatus(status, newestFirst);
+        Page<PurchaseOrder> page;
+        if (user.admin()) {
+            page = status == null ? orders.findAll(newestFirst) : orders.findByStatus(status, newestFirst);
+        } else {
+            page = status == null
+                    ? orders.findByCustomerId(user.id(), newestFirst)
+                    : orders.findByCustomerIdAndStatus(user.id(), status, newestFirst);
+        }
         return PageResponse.from(page.map(OrderResponse::from));
+    }
+
+    /** Un pedido ajeno responde igual que uno inexistente, para no revelar que existe. */
+    private PurchaseOrder findVisibleTo(Long id, CurrentUser user) {
+        PurchaseOrder order = find(id);
+        if (!user.admin() && !Objects.equals(order.getCustomerId(), user.id())) {
+            throw new ResourceNotFoundException("Order not found: " + id);
+        }
+        return order;
     }
 
     private PurchaseOrder find(Long id) {

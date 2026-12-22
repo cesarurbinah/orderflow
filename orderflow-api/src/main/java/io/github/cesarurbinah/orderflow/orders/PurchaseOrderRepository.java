@@ -7,4 +7,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, Long> {
 
     Page<PurchaseOrder> findByStatus(OrderStatus status, Pageable pageable);
+
+    Page<PurchaseOrder> findByCustomerId(Long customerId, Pageable pageable);
+
+    Page<PurchaseOrder> findByCustomerIdAndStatus(Long customerId, OrderStatus status, Pageable pageable);
 }

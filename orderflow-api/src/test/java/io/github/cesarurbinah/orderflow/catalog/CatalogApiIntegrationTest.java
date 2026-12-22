@@ -1,6 +1,7 @@
 package io.github.cesarurbinah.orderflow.catalog;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -13,13 +14,18 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
+import io.github.cesarurbinah.orderflow.TestAuth;
 import io.github.cesarurbinah.orderflow.TestcontainersConfiguration;
+import io.github.cesarurbinah.orderflow.security.AppUserRepository;
+import io.github.cesarurbinah.orderflow.security.Role;
+import io.github.cesarurbinah.orderflow.security.TokenService;
 
 /** Recorre la API completa contra un PostgreSQL real (migraciones Flyway incluidas). */
 @SpringBootTest
@@ -29,11 +35,20 @@ class CatalogApiIntegrationTest {
     @Autowired
     WebApplicationContext context;
 
+    @Autowired
+    AppUserRepository users;
+
+    @Autowired
+    TokenService tokens;
+
     MockMvc mockMvc;
 
     @BeforeEach
     void setUp() {
-        mockMvc = MockMvcBuilders.webAppContextSetup(context).build();
+        mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                .apply(springSecurity())
+                .defaultRequest(get("/").header(HttpHeaders.AUTHORIZATION, TestAuth.bearer(users, tokens, Role.ADMIN)))
+                .build();
     }
 
     @Test

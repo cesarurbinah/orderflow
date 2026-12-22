@@ -1,0 +1,68 @@
+package io.github.cesarurbinah.orderflow.security;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.util.Locale;
+import java.util.Optional;
+
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import io.github.cesarurbinah.orderflow.common.error.ConflictException;
+import io.github.cesarurbinah.orderflow.common.error.InvalidRequestException;
+import io.github.cesarurbinah.orderflow.common.error.UnauthorizedException;
+
+@Service
+@Transactional
+public class AuthService {
+
+    /** BCrypt solo usa los primeros 72 bytes de una contraseña. */
+    private static final int MAX_PASSWORD_BYTES = 72;
+
+    private final AppUserRepository users;
+    private final PasswordEncoder passwordEncoder;
+    private final TokenService tokens;
+    private final Clock clock;
+    private final String dummyHash;
+
+    public AuthService(AppUserRepository users, PasswordEncoder passwordEncoder, TokenService tokens, Clock clock) {
+        this.users = users;
+        this.passwordEncoder = passwordEncoder;
+        this.tokens = tokens;
+        this.clock = clock;
+        this.dummyHash = passwordEncoder.encode("dummy-password-for-constant-time");
+    }
+
+    public UserResponse register(RegisterRequest request) {
+        String email = normalize(request.email());
+        if (tooLong(request.password())) {
+            throw new InvalidRequestException("Password is longer than " + MAX_PASSWORD_BYTES + " bytes");
+        }
+        if (users.existsByEmail(email)) {
+            throw new ConflictException("Email is already registered");
+        }
+        AppUser user = new AppUser(email, passwordEncoder.encode(request.password()), Role.CUSTOMER, clock.instant());
+        return UserResponse.from(users.save(user));
+    }
+
+    @Transactional(readOnly = true)
+    public TokenResponse login(LoginRequest request) {
+        Optional<AppUser> user = users.findByEmail(normalize(request.email()));
+        // Se compara siempre contra un hash para que el tiempo de respuesta no revele si el email existe.
+        String hash = user.map(AppUser::getPasswordHash).orElse(dummyHash);
+        boolean matches = !tooLong(request.password()) && passwordEncoder.matches(request.password(), hash);
+        if (user.isEmpty() || !matches) {
+            throw new UnauthorizedException("Invalid email or password");
+        }
+        return tokens.issue(user.get());
+    }
+
+    static String normalize(String email) {
+        return email.strip().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean tooLong(String password) {
+        return password.getBytes(StandardCharsets.UTF_8).length > MAX_PASSWORD_BYTES;
+    }
+}
