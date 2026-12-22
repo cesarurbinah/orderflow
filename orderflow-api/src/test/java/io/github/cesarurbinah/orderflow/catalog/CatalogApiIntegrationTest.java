@@ -160,6 +160,25 @@ class CatalogApiIntegrationTest {
                 .andExpect(status().isBadRequest());
     }
 
+    @Test
+    void malformedIdentifierReturnsProblemDetail() throws Exception {
+        mockMvc.perform(get("/api/v1/products/abc"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(400));
+    }
+
+    @Test
+    void unsupportedMethodAndContentTypeReturnProblemDetail() throws Exception {
+        mockMvc.perform(delete("/api/v1/categories"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+
+        mockMvc.perform(post("/api/v1/categories").contentType(MediaType.TEXT_PLAIN).content("Books"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+    }
+
     // ---- helpers ----
 
     private String createCategory(String name) throws Exception {

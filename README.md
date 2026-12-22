@@ -111,7 +111,7 @@ curl -X POST localhost:8080/api/v1/orders -H "Authorization: Bearer $TOKEN" -H '
 - **Tiempo:** el `Clock` se inyecta, así las pruebas controlan las fechas.
 - **Bajas lógicas:** un producto no se borra, se desactiva; los pedidos futuros podrán seguir referenciándolo.
 - **Orden:** solo se puede ordenar por propiedades permitidas, no por cualquier columna.
-- **Concurrencia en el stock:** bloqueo optimista (`@Version`) con hasta 10 reintentos fuera de la transacción. Se eligió sobre el bloqueo pesimista porque los conflictos sobre un mismo producto son poco frecuentes y no se retienen bloqueos en la base de datos. Una prueba de integración lanza 20 pedidos simultáneos sobre 5 unidades y comprueba que nunca se vende de más.
+- **Concurrencia en el stock:** bloqueo optimista (`@Version`) con hasta 10 reintentos fuera de la transacción. Se eligió sobre el bloqueo pesimista porque los conflictos sobre un mismo producto son poco frecuentes y no se retienen bloqueos en la base de datos. La primera fila de stock de un producto se crea con `ON CONFLICT DO NOTHING`, así dos primeras reposiciones simultáneas no chocan. Una prueba de integración lanza 20 pedidos simultáneos sobre 5 unidades y comprueba que nunca se vende de más.
 - **Operaciones de stock como tipo sellado:** `StockOperation` es una `sealed interface` con `switch` por patrones exhaustivo, así el compilador obliga a tratar cada operación nueva.
 - **Auditoría:** cada operación exitosa deja un `stock_movement` en la misma transacción.
 - **Pedidos atómicos:** el pedido y el stock de todas sus líneas van en una transacción; si una línea falla, no se reserva nada. Los reintentos envuelven esa transacción completa.

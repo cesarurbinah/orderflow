@@ -1,5 +1,6 @@
 package io.github.cesarurbinah.orderflow.inventory;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
@@ -8,6 +9,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -129,6 +138,33 @@ class InventoryApiIntegrationTest {
                 .andExpect(jsonPath("$.content[0].operation").value("RESERVE"))
                 .andExpect(jsonPath("$.content[0].quantity").value(3))
                 .andExpect(jsonPath("$.content[1].operation").value("RESTOCK"));
+    }
+
+    /** Regresión: el primer movimiento simultáneo de un producto no debe devolver 409 a nadie. */
+    @Test
+    void concurrentFirstRestocksAllSucceed() throws Exception {
+        long productId = createProduct();
+        int clients = 8;
+        ExecutorService pool = Executors.newFixedThreadPool(clients);
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<Integer>> statuses = new ArrayList<>();
+            for (int i = 0; i < clients; i++) {
+                statuses.add(pool.submit(() -> {
+                    start.await();
+                    return operate(productId, "RESTOCK", 1).andReturn().getResponse().getStatus();
+                }));
+            }
+            start.countDown();
+            for (Future<Integer> response : statuses) {
+                assertThat(response.get(60, TimeUnit.SECONDS)).isEqualTo(200);
+            }
+        } finally {
+            pool.shutdown();
+        }
+
+        mockMvc.perform(get(stockUrl(productId)))
+                .andExpect(jsonPath("$.available").value(clients));
     }
 
     // ---- helpers ----

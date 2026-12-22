@@ -43,11 +43,17 @@ public class StockTransactions {
             throw new ConflictException("Product " + productId + " is inactive and cannot be reserved");
         }
         Instant now = clock.instant();
-        Stock stock = stocks.findById(productId).orElseGet(() -> new Stock(productId, now));
+        Stock stock = stocks.findById(productId).orElseGet(() -> createStock(productId, now));
         stock.apply(operation, now);
         stocks.save(stock);
         movements.save(new StockMovement(productId, operation, now));
         return StockResponse.from(stock);
+    }
+
+    /** Primer movimiento del producto: dos peticiones simultáneas acaban compartiendo la misma fila. */
+    private Stock createStock(Long productId, Instant now) {
+        stocks.insertIfAbsent(productId, now);
+        return stocks.findById(productId).orElseThrow();
     }
 
     @Transactional(readOnly = true)
