@@ -8,6 +8,7 @@ import java.time.Instant;
 import org.junit.jupiter.api.Test;
 
 import io.github.cesarurbinah.orderflow.common.error.ConflictException;
+import io.github.cesarurbinah.orderflow.inventory.StockOperation.Dispatch;
 import io.github.cesarurbinah.orderflow.inventory.StockOperation.Release;
 import io.github.cesarurbinah.orderflow.inventory.StockOperation.Reserve;
 import io.github.cesarurbinah.orderflow.inventory.StockOperation.Restock;
@@ -95,6 +96,18 @@ class StockTest {
         assertThat(s.getAvailable()).isZero();
         assertThat(s.getReserved()).isEqualTo(4);
         assertThatThrownBy(() -> s.apply(new WriteOff(1), T1))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void dispatchRemovesReservedUnitsForGood() {
+        Stock s = stockWith(6, 4);
+
+        s.apply(new Dispatch(3), T1);
+
+        assertThat(s.getAvailable()).isEqualTo(6);
+        assertThat(s.getReserved()).isEqualTo(1);
+        assertThatThrownBy(() -> s.apply(new Dispatch(2), T1))
                 .isInstanceOf(ConflictException.class);
     }
 

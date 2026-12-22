@@ -44,7 +44,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     ProblemDetail handleUnreadableBody(HttpMessageNotReadableException ex) {
-        return problem(HttpStatus.BAD_REQUEST, "Malformed request", "The request body is missing or is not valid JSON");
+        return problem(HttpStatus.BAD_REQUEST, "Malformed request", "The request body is missing, is not valid JSON or contains an unsupported value");
     }
 
     @ExceptionHandler(OptimisticLockingFailureException.class)

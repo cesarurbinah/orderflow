@@ -13,6 +13,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.OptimisticLockingFailureException;
 
+import io.github.cesarurbinah.orderflow.common.OptimisticRetry;
 import io.github.cesarurbinah.orderflow.common.error.ConflictException;
 import io.github.cesarurbinah.orderflow.inventory.StockOperation.Reserve;
 
@@ -58,7 +59,7 @@ class InventoryServiceTest {
         assertThatThrownBy(() -> service.apply(1L, reserveOne))
                 .isInstanceOf(ConflictException.class)
                 .hasMessageContaining("concurrently");
-        verify(transactions, times(InventoryService.MAX_ATTEMPTS)).apply(1L, reserveOne);
+        verify(transactions, times(OptimisticRetry.MAX_ATTEMPTS)).apply(1L, reserveOne);
     }
 
     @Test

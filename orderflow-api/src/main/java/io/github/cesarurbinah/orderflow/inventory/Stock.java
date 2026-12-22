@@ -3,6 +3,7 @@ package io.github.cesarurbinah.orderflow.inventory;
 import java.time.Instant;
 
 import io.github.cesarurbinah.orderflow.common.error.ConflictException;
+import io.github.cesarurbinah.orderflow.inventory.StockOperation.Dispatch;
 import io.github.cesarurbinah.orderflow.inventory.StockOperation.Release;
 import io.github.cesarurbinah.orderflow.inventory.StockOperation.Reserve;
 import io.github.cesarurbinah.orderflow.inventory.StockOperation.Restock;
@@ -63,6 +64,13 @@ public class Stock {
                             "Cannot release " + q + " units: only " + reserved + " are reserved");
                 }
                 available += q;
+                reserved -= q;
+            }
+            case Dispatch(int q) -> {
+                if (q > reserved) {
+                    throw new ConflictException(
+                            "Cannot dispatch " + q + " units: only " + reserved + " are reserved");
+                }
                 reserved -= q;
             }
             case Restock(int q) -> {

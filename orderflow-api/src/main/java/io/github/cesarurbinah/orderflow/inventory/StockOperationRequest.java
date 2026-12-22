@@ -5,7 +5,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 
 public record StockOperationRequest(
-        @NotNull OperationType type,
+        @NotNull ManualOperationType type,
         @Min(1) @Max(1_000_000) int quantity) {
 
     public StockOperation toOperation() {

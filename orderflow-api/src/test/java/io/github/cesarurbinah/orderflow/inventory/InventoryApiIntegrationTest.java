@@ -1,21 +1,12 @@
 package io.github.cesarurbinah.orderflow.inventory;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
-
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.Callable;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,14 +21,19 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
 import io.github.cesarurbinah.orderflow.TestcontainersConfiguration;
+import io.github.cesarurbinah.orderflow.common.error.ConflictException;
+import io.github.cesarurbinah.orderflow.inventory.StockOperation.Reserve;
 
-/** Recorre el inventario contra PostgreSQL real, incluida una prueba de concurrencia. */
+/** Recorre el inventario contra PostgreSQL real. La concurrencia se prueba a través de los pedidos. */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
 class InventoryApiIntegrationTest {
 
     @Autowired
     WebApplicationContext context;
+
+    @Autowired
+    InventoryService inventoryService;
 
     MockMvc mockMvc;
 
@@ -57,35 +53,27 @@ class InventoryApiIntegrationTest {
     }
 
     @Test
-    void restockReserveAndReleaseUpdateTheCounters() throws Exception {
+    void restockAndWriteOffUpdateTheAvailableUnits() throws Exception {
         long productId = createProduct();
 
         operate(productId, "RESTOCK", 10).andExpect(status().isOk())
                 .andExpect(jsonPath("$.available").value(10));
-        operate(productId, "RESERVE", 4).andExpect(status().isOk())
-                .andExpect(jsonPath("$.available").value(6))
-                .andExpect(jsonPath("$.reserved").value(4));
-        operate(productId, "RELEASE", 1).andExpect(status().isOk())
-                .andExpect(jsonPath("$.available").value(7))
-                .andExpect(jsonPath("$.reserved").value(3));
         operate(productId, "WRITE_OFF", 2).andExpect(status().isOk())
-                .andExpect(jsonPath("$.available").value(5));
+                .andExpect(jsonPath("$.available").value(8));
+        operate(productId, "WRITE_OFF", 9).andExpect(status().isConflict());
 
         mockMvc.perform(get(stockUrl(productId)))
-                .andExpect(jsonPath("$.available").value(5))
-                .andExpect(jsonPath("$.reserved").value(3));
+                .andExpect(jsonPath("$.available").value(8));
     }
 
     @Test
-    void reservingMoreThanAvailableReturnsConflict() throws Exception {
+    void reservationOperationsAreNotExposedToClients() throws Exception {
         long productId = createProduct();
-        operate(productId, "RESTOCK", 2).andExpect(status().isOk());
+        operate(productId, "RESTOCK", 5).andExpect(status().isOk());
 
-        operate(productId, "RESERVE", 3).andExpect(status().isConflict());
-
-        mockMvc.perform(get(stockUrl(productId)))
-                .andExpect(jsonPath("$.available").value(2))
-                .andExpect(jsonPath("$.reserved").value(0));
+        operate(productId, "RESERVE", 1).andExpect(status().isBadRequest());
+        operate(productId, "RELEASE", 1).andExpect(status().isBadRequest());
+        operate(productId, "DISPATCH", 1).andExpect(status().isBadRequest());
     }
 
     @Test
@@ -109,16 +97,16 @@ class InventoryApiIntegrationTest {
         operate(productId, "RESTOCK", 5).andExpect(status().isOk());
         mockMvc.perform(delete("/api/v1/products/" + productId)).andExpect(status().isNoContent());
 
-        operate(productId, "RESERVE", 1).andExpect(status().isConflict());
-        operate(productId, "RESTOCK", 1).andExpect(status().isOk());
+        assertThatThrownBy(() -> inventoryService.apply(productId, new Reserve(1)))
+                .isInstanceOf(ConflictException.class);
     }
 
     @Test
     void movementsAreRecordedNewestFirst() throws Exception {
         long productId = createProduct();
         operate(productId, "RESTOCK", 10).andExpect(status().isOk());
-        operate(productId, "RESERVE", 3).andExpect(status().isOk());
-        operate(productId, "RESERVE", 99).andExpect(status().isConflict()); // fallida: no se registra
+        inventoryService.apply(productId, new Reserve(3));
+        operate(productId, "WRITE_OFF", 99).andExpect(status().isConflict()); // fallida: no se registra
 
         mockMvc.perform(get(stockUrl(productId) + "/movements"))
                 .andExpect(status().isOk())
@@ -126,51 +114,6 @@ class InventoryApiIntegrationTest {
                 .andExpect(jsonPath("$.content[0].operation").value("RESERVE"))
                 .andExpect(jsonPath("$.content[0].quantity").value(3))
                 .andExpect(jsonPath("$.content[1].operation").value("RESTOCK"));
-    }
-
-    /**
-     * 20 clientes intentan reservar 1 unidad a la vez de un producto con solo 5.
-     * Sin control de concurrencia se vendería más de lo que hay; con bloqueo optimista
-     * exactamente 5 tienen éxito y el stock nunca queda negativo.
-     */
-    @Test
-    void concurrentReservationsNeverOversell() throws Exception {
-        long productId = createProduct();
-        operate(productId, "RESTOCK", 5).andExpect(status().isOk());
-
-        int clients = 20;
-        ExecutorService pool = Executors.newFixedThreadPool(clients);
-        CountDownLatch ready = new CountDownLatch(clients);
-        CountDownLatch start = new CountDownLatch(1);
-        List<Future<Integer>> responses = new ArrayList<>();
-        for (int i = 0; i < clients; i++) {
-            Callable<Integer> reserveOne = () -> {
-                ready.countDown();
-                start.await();
-                return operate(productId, "RESERVE", 1).andReturn().getResponse().getStatus();
-            };
-            responses.add(pool.submit(reserveOne));
-        }
-        ready.await();
-        start.countDown();
-
-        int succeeded = 0;
-        int conflicts = 0;
-        for (Future<Integer> response : responses) {
-            int httpStatus = response.get(60, TimeUnit.SECONDS);
-            if (httpStatus == 200) {
-                succeeded++;
-            } else if (httpStatus == 409) {
-                conflicts++;
-            }
-        }
-        pool.shutdown();
-
-        assertThat(succeeded).isEqualTo(5);
-        assertThat(conflicts).isEqualTo(clients - 5);
-        mockMvc.perform(get(stockUrl(productId)))
-                .andExpect(jsonPath("$.available").value(0))
-                .andExpect(jsonPath("$.reserved").value(5));
     }
 
     // ---- helpers ----

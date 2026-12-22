@@ -26,6 +26,15 @@ public sealed interface StockOperation {
         }
     }
 
+    /** Salida definitiva de unidades reservadas (pedido confirmado). */
+    record Dispatch(int quantity) implements StockOperation {
+        public Dispatch {
+            if (quantity <= 0) {
+                throw new IllegalArgumentException("quantity must be positive: " + quantity);
+            }
+        }
+    }
+
     /** Ingresa unidades nuevas al stock disponible. */
     record Restock(int quantity) implements StockOperation {
         public Restock {
