@@ -7,14 +7,16 @@ import java.util.Optional;
 
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import io.github.cesarurbinah.orderflow.common.error.ConflictException;
 import io.github.cesarurbinah.orderflow.common.error.InvalidRequestException;
 import io.github.cesarurbinah.orderflow.common.error.UnauthorizedException;
 
+/**
+ * Sin {@code @Transactional} a propósito: BCrypt es lento y no debe retener una conexión a la base
+ * de datos. Cada consulta abre su propia transacción y la restricción única protege el registro.
+ */
 @Service
-@Transactional
 public class AuthService {
 
     /** BCrypt solo usa los primeros 72 bytes de una contraseña. */
@@ -24,17 +26,21 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final TokenService tokens;
     private final Clock clock;
+    private final AuthThrottle throttle;
     private final String dummyHash;
 
-    public AuthService(AppUserRepository users, PasswordEncoder passwordEncoder, TokenService tokens, Clock clock) {
+    public AuthService(AppUserRepository users, PasswordEncoder passwordEncoder, TokenService tokens, Clock clock,
+            AuthThrottle throttle) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.tokens = tokens;
         this.clock = clock;
+        this.throttle = throttle;
         this.dummyHash = passwordEncoder.encode("dummy-password-for-constant-time");
     }
 
-    public UserResponse register(RegisterRequest request) {
+    public UserResponse register(RegisterRequest request, String clientIp) {
+        throttle.checkRegistration(clientIp);
         String email = normalize(request.email());
         if (tooLong(request.password())) {
             throw new InvalidRequestException("Password is longer than " + MAX_PASSWORD_BYTES + " bytes");
@@ -46,8 +52,8 @@ public class AuthService {
         return UserResponse.from(users.save(user));
     }
 
-    @Transactional(readOnly = true)
-    public TokenResponse login(LoginRequest request) {
+    public TokenResponse login(LoginRequest request, String clientIp) {
+        throttle.checkLogin(clientIp, request.email());
         Optional<AppUser> user = users.findByEmail(normalize(request.email()));
         // Se compara siempre contra un hash para que el tiempo de respuesta no revele si el email existe.
         String hash = user.map(AppUser::getPasswordHash).orElse(dummyHash);
@@ -55,6 +61,7 @@ public class AuthService {
         if (user.isEmpty() || !matches) {
             throw new UnauthorizedException("Invalid email or password");
         }
+        throttle.loginSucceeded(clientIp, request.email());
         return tokens.issue(user.get());
     }
 

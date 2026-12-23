@@ -39,7 +39,7 @@ import jakarta.servlet.http.HttpServletResponse;
 /** API sin estado: cada petición se autentica con un JWT firmado (HS256). */
 @Configuration
 @EnableWebSecurity
-@EnableConfigurationProperties(SecurityProperties.class)
+@EnableConfigurationProperties({ SecurityProperties.class, RateLimitProperties.class })
 public class SecurityConfig {
 
     static final String ISSUER = "orderflow";

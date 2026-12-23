@@ -15,12 +15,25 @@ services:
     volumes:
       - full-data:/var/lib/postgresql/data
 
+  redis:
+    image: redis:8
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+    volumes:
+      - full-redis-data:/data
+
   api:
     build: .
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
+      SPRING_DATA_REDIS_HOST: redis
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orderflow
       SPRING_DATASOURCE_USERNAME: orderflow
       SPRING_DATASOURCE_PASSWORD: orderflow
@@ -32,3 +45,4 @@ services:
 
 volumes:
   full-data:
+  full-redis-data:

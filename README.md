@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/cesarurbinah/orderflow/actions/workflows/ci.yml/badge.svg)](https://github.com/cesarurbinah/orderflow/actions/workflows/ci.yml)
 
-API REST de catálogo, inventario y pedidos con Java 21 y Spring Boot, construida como **monolito modular**: un solo servicio desplegable, con un paquete por módulo (`catalog`, `inventory` y `orders`) y una capa `common` compartida.
+API REST de catálogo, inventario y pedidos con Java 21 y Spring Boot, construida como **monolito modular**: un solo servicio desplegable, con un paquete por módulo (`catalog`, `inventory`, `orders` y `security`) y una capa `common` compartida.
 
 ## Pruébalo
 
@@ -26,12 +26,14 @@ flowchart LR
     orders --> catalog
     inventory --> catalog
     catalog & inventory & orders & security --> db[(PostgreSQL)]
+    security --> redis[(Redis)]
 ```
 
 ## Stack
 
 - Java 21, Spring Boot, Spring Data JPA, Bean Validation
 - PostgreSQL 17 con migraciones Flyway (Hibernate solo valida el esquema)
+- Redis 8 para limitar los intentos de autenticación
 - Spring Security con JWT (HS256) y roles `ADMIN` / `CUSTOMER`
 - Errores en formato `ProblemDetail` (RFC 9457)
 - JUnit 5, Mockito, AssertJ y Testcontainers
@@ -43,7 +45,7 @@ Requisitos: JDK 21 y Docker.
 
 ```bash
 cd orderflow-api
-./mvnw spring-boot:run   # Spring Boot levanta PostgreSQL con compose.yaml
+./mvnw spring-boot:run   # Spring Boot levanta PostgreSQL y Redis con compose.yaml
 ./mvnw verify            # pruebas unitarias y de integración (Testcontainers)
 ```
 
@@ -70,6 +72,16 @@ TOKEN=$(curl -s -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: appli
 | Modificar el catálogo y el stock | | | ✓ |
 | Crear, ver y cancelar pedidos | | solo los propios | todos |
 | Confirmar pedidos | | | ✓ |
+
+## Límite de intentos
+
+| Qué se cuenta | Límite por defecto | Protege contra |
+|---------------|--------------------|----------------|
+| Login por cuenta e IP | 5 cada 15 min (se reinicia al acertar) | Probar contraseñas de una cuenta |
+| Login por IP | 30 cada 15 min | Probar muchas cuentas |
+| Registro por IP | 5 por hora | Creación masiva de cuentas |
+
+Al superarlo, la API responde `429` con la cabecera `Retry-After`. Se ajusta con las propiedades `orderflow.rate-limit.*`.
 
 ## API (v1)
 
@@ -122,5 +134,9 @@ curl -X POST localhost:8080/api/v1/orders -H "Authorization: Bearer $TOKEN" -H '
 - **Módulos:** `orders` e `inventory` usan los servicios de otros módulos, nunca sus repositorios.
 - **Sesiones:** la API no guarda estado; por eso CSRF está desactivado.
 - **Pedidos ajenos:** responden 404, igual que los inexistentes, para no revelar qué identificadores existen.
+- **Límite de intentos:** contadores en Redis, compartidos entre instancias. Un script Lua cuenta y fija la expiración de forma atómica. Es una ventana fija: sencilla, aunque en el cambio de ventana admite hasta el doble en poco tiempo.
+- **Si Redis cae:** login y registro responden `503` (se prefiere rechazar a quedar sin protección). El resto de la API sigue funcionando.
+- **IP del cliente:** se usa la de la conexión, nunca `X-Forwarded-For` enviado por el cliente. Detrás de un proxy habrá que configurar la confianza en él.
+- **Sin bloqueo global de cuentas:** así nadie puede dejar fuera a otro usuario. A cambio, un ataque repartido entre muchas IP contra una cuenta no queda cubierto.
 - **Registro:** siempre crea un `CUSTOMER`; el primer `ADMIN` sale de variables de entorno.
-- **Pendiente:** no hay límite de intentos de inicio de sesión ni refresh tokens.
+- **Pendiente:** no hay refresh tokens.
