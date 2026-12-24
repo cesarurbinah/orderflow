@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/cesarurbinah/orderflow/actions/workflows/ci.yml/badge.svg)](https://github.com/cesarurbinah/orderflow/actions/workflows/ci.yml)
 
-API REST de catálogo, inventario y pedidos con Java 21 y Spring Boot, construida como **monolito modular**: un solo servicio desplegable, con un paquete por módulo (`catalog`, `inventory`, `orders` y `security`) y una capa `common` compartida.
+API REST de catálogo, inventario y pedidos con Java 21 y Spring Boot, construida como **monolito modular**: un solo servicio desplegable, con un paquete por módulo (`catalog`, `inventory`, `orders`, `security` y `notifications`) y una capa `common` compartida.
 
 ## Pruébalo
 
@@ -27,6 +27,10 @@ flowchart LR
     inventory --> catalog
     catalog & inventory & orders & security --> db[(PostgreSQL)]
     security --> redis[(Redis)]
+    orders -->|eventos| kafka[(Kafka)]
+    kafka --> notifications
+    notifications --> smtp[SMTP]
+    notifications --> db
 ```
 
 ## Stack
@@ -34,6 +38,7 @@ flowchart LR
 - Java 21, Spring Boot, Spring Data JPA, Bean Validation
 - PostgreSQL 17 con migraciones Flyway (Hibernate solo valida el esquema)
 - Redis 8 para limitar los intentos de autenticación
+- Kafka 4 y Spring Modulith (outbox) para los eventos de pedidos; correo por SMTP
 - Spring Security con JWT (HS256) y roles `ADMIN` / `CUSTOMER`
 - Errores en formato `ProblemDetail` (RFC 9457)
 - JUnit 5, Mockito, AssertJ y Testcontainers
@@ -45,7 +50,7 @@ Requisitos: JDK 21 y Docker.
 
 ```bash
 cd orderflow-api
-./mvnw spring-boot:run   # Spring Boot levanta PostgreSQL y Redis con compose.yaml
+./mvnw spring-boot:run   # Spring Boot levanta PostgreSQL, Redis, Kafka y Mailpit con compose.yaml
 ./mvnw verify            # pruebas unitarias y de integración (Testcontainers)
 ```
 
@@ -102,6 +107,28 @@ Un pedido `PENDING` mantiene su stock reservado 30 minutos (`orderflow.orders.pe
 
 Al migrar, los pedidos que ya estaban pendientes reciben 30 minutos desde ese momento.
 
+## Notificaciones por correo
+
+Cada vez que un pedido se crea, confirma, cancela o vence, su dueño recibe un correo. El evento se guarda junto al pedido (outbox), se publica en el topic `orderflow.order-events` y el módulo `notifications` lo envía.
+
+En local no sale ningún correo: llegan a Mailpit, en <http://localhost:8025>. Para enviar de verdad se definen estas variables con los datos del proveedor SMTP (nunca en el repositorio):
+
+| Variable | Ejemplo |
+|----------|---------|
+| `ORDERFLOW_SMTP_HOST` / `ORDERFLOW_SMTP_PORT` | `smtp.example.com` / `587` |
+| `ORDERFLOW_SMTP_USERNAME` / `ORDERFLOW_SMTP_PASSWORD` | credenciales del proveedor |
+| `ORDERFLOW_SMTP_AUTH` / `ORDERFLOW_SMTP_STARTTLS` | `true` / `true` |
+| `ORDERFLOW_MAIL_FROM` | una dirección autorizada por el proveedor |
+
+Cada usuario activa o desactiva sus correos en `/api/v1/notifications/preferences`, y un administrador los de toda la API en `/api/v1/notifications/settings`, ambos con `GET` y `PUT` y el cuerpo `{"emailEnabled": false}`.
+
+- Si Kafka cae, los pedidos siguen funcionando y los eventos se reintentan cada minuto.
+- Si el SMTP falla, el envío se reintenta hasta 5 veces con espera creciente y queda como `FAILED`.
+- Un mensaje que no se puede procesar termina en `orderflow.order-events-dlt`.
+- La entrega es "al menos una vez": tras una caída puede repetirse un correo.
+- Lo que se omite por estar desactivado no se envía al reactivar.
+- **Antes de exponerlo en público:** el registro no comprueba que el correo sea de quien lo escribe.
+
 ## API (v1)
 
 | Método | Ruta | Descripción |
@@ -124,6 +151,8 @@ Al migrar, los pedidos que ya estaban pendientes reciben 30 minutos desde ese mo
 | POST | `/api/v1/auth/refresh` · `/logout` | Renovar tokens / cerrar la sesión |
 | POST | `/api/v1/orders/{id}/confirm` | Confirmar (despacha lo reservado) |
 | POST | `/api/v1/orders/{id}/cancel` | Cancelar (libera lo reservado) |
+| GET · PUT | `/api/v1/notifications/preferences` | Mis correos activados o no |
+| GET · PUT | `/api/v1/notifications/settings` | Interruptor general (ADMIN) |
 
 Ejemplo (las escrituras requieren `-H "Authorization: Bearer $TOKEN"`):
 

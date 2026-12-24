@@ -25,6 +25,30 @@ services:
     volumes:
       - full-redis-data:/data
 
+  kafka:
+    image: apache/kafka:4.2.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 10s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    ports:
+      - "127.0.0.1:8025:8025"
+
   api:
     build: .
     depends_on:
@@ -32,8 +56,20 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      kafka:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
     environment:
       SPRING_DATA_REDIS_HOST: redis
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      ORDERFLOW_SMTP_HOST: ${ORDERFLOW_SMTP_HOST:-mailpit}
+      ORDERFLOW_SMTP_PORT: ${ORDERFLOW_SMTP_PORT:-1025}
+      ORDERFLOW_SMTP_USERNAME: ${ORDERFLOW_SMTP_USERNAME:-}
+      ORDERFLOW_SMTP_PASSWORD: ${ORDERFLOW_SMTP_PASSWORD:-}
+      ORDERFLOW_SMTP_AUTH: ${ORDERFLOW_SMTP_AUTH:-false}
+      ORDERFLOW_SMTP_STARTTLS: ${ORDERFLOW_SMTP_STARTTLS:-false}
+      ORDERFLOW_MAIL_FROM: ${ORDERFLOW_MAIL_FROM:-no-reply@orderflow.local}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orderflow
       SPRING_DATASOURCE_USERNAME: orderflow
       SPRING_DATASOURCE_PASSWORD: orderflow

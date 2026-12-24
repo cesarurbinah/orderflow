@@ -7,6 +7,7 @@ import java.util.Currency;
 import java.util.List;
 import java.util.Objects;
 
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -39,14 +40,17 @@ public class OrderTransactions {
     private final StockTransactions stock;
     private final Clock clock;
     private final OrderProperties properties;
+    private final ApplicationEventPublisher events;
 
     public OrderTransactions(PurchaseOrderRepository orders, ProductService productService,
-            StockTransactions stock, Clock clock, OrderProperties properties) {
+            StockTransactions stock, Clock clock, OrderProperties properties,
+            ApplicationEventPublisher events) {
         this.orders = orders;
         this.productService = productService;
         this.stock = stock;
         this.clock = clock;
         this.properties = properties;
+        this.events = events;
     }
 
     public OrderResponse create(OrderRequest request, Long customerId) {
@@ -70,7 +74,9 @@ public class OrderTransactions {
             order.addLine(product.id(), product.sku(), product.name(), line.quantity(), unitPrice);
             stock.apply(product.id(), new Reserve(line.quantity()));
         }
-        return OrderResponse.from(orders.save(order));
+        PurchaseOrder saved = orders.save(order);
+        publish(saved, OrderEvent.Type.CREATED, now);
+        return OrderResponse.from(saved);
     }
 
     public OrderResponse confirm(Long id) {
@@ -78,6 +84,7 @@ public class OrderTransactions {
         order.confirm(clock.instant());
         claim();
         order.getLines().forEach(line -> stock.apply(line.getProductId(), new Dispatch(line.getQuantity())));
+        publish(order, OrderEvent.Type.CONFIRMED, order.getUpdatedAt());
         return OrderResponse.from(order);
     }
 
@@ -86,6 +93,7 @@ public class OrderTransactions {
         order.cancel(clock.instant());
         claim();
         order.getLines().forEach(line -> stock.apply(line.getProductId(), new Release(line.getQuantity())));
+        publish(order, OrderEvent.Type.CANCELLED, order.getUpdatedAt());
         return OrderResponse.from(order);
     }
 
@@ -99,7 +107,13 @@ public class OrderTransactions {
         order.expire(now);
         claim();
         order.getLines().forEach(line -> stock.apply(line.getProductId(), new Release(line.getQuantity())));
+        publish(order, OrderEvent.Type.EXPIRED, now);
         return true;
+    }
+
+    /** El evento se guarda dentro de esta transacción: si se deshace, no se publica. */
+    private void publish(PurchaseOrder order, OrderEvent.Type type, Instant now) {
+        events.publishEvent(OrderEvent.of(order, type, now));
     }
 
     /**
