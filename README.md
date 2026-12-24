@@ -67,6 +67,17 @@ TOKEN=$(curl -s -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: appli
   -d '{"email":"admin@orderflow.local","password":"change-me-please"}' | jq -r .accessToken)
 ```
 
+El inicio de sesión devuelve un `accessToken` (15 minutos) y un `refreshToken` de un solo uso. La sesión dura como máximo 7 días.
+
+```bash
+# Renovar: devuelve un par nuevo y el refresh token anterior deja de servir
+curl -X POST localhost:8080/api/v1/auth/refresh -H 'Content-Type: application/json' -d '{"refreshToken":"..."}'
+# Cerrar la sesión
+curl -X POST localhost:8080/api/v1/auth/logout -H 'Content-Type: application/json' -d '{"refreshToken":"..."}'
+```
+
+El cliente debe renovar de una en una: enviar dos veces el mismo refresh token se trata como un robo y cierra la sesión. Tras el `logout`, el token de acceso ya emitido sigue valiendo hasta que vence.
+
 | Operación | Anónimo | CUSTOMER | ADMIN |
 |-----------|:-------:|:--------:|:-----:|
 | Registrarse e iniciar sesión | ✓ | ✓ | ✓ |
@@ -109,7 +120,8 @@ Al migrar, los pedidos que ya estaban pendientes reciben 30 minutos desde ese mo
 | GET | `/api/v1/products/{id}/stock/movements` | Historial de operaciones, de la más reciente a la más antigua |
 | POST | `/api/v1/orders` | Crear pedido (reserva el stock de todas las líneas) |
 | GET | `/api/v1/orders?status=` · `/{id}` | Listar / consultar |
-| POST | `/api/v1/auth/register` · `/login` | Crear cuenta / obtener token |
+| POST | `/api/v1/auth/register` · `/login` | Crear cuenta / obtener tokens |
+| POST | `/api/v1/auth/refresh` · `/logout` | Renovar tokens / cerrar la sesión |
 | POST | `/api/v1/orders/{id}/confirm` | Confirmar (despacha lo reservado) |
 | POST | `/api/v1/orders/{id}/cancel` | Cancelar (libera lo reservado) |
 
@@ -141,11 +153,12 @@ curl -X POST localhost:8080/api/v1/orders -H "Authorization: Bearer $TOKEN" -H '
 - **Precio congelado:** cada línea guarda el precio del momento de la compra.
 - **Stock protegido:** reservar, liberar y despachar solo ocurre a través de pedidos.
 - **Módulos:** `orders` e `inventory` usan los servicios de otros módulos, nunca sus repositorios.
-- **Sesiones:** la API no guarda estado; por eso CSRF está desactivado.
+- **Sesiones:** las peticiones se autentican sin estado con el JWT, que viaja en una cabecera y no en cookies; por eso CSRF está desactivado.
+- **Refresh tokens:** aleatorios de 256 bits, guardados como SHA-256 en PostgreSQL y rotados en cada uso. Reutilizar uno revoca la sesión. Un bloqueo de fila sobre la sesión ordena las renovaciones simultáneas.
 - **Pedidos ajenos:** responden 404, igual que los inexistentes, para no revelar qué identificadores existen.
 - **Límite de intentos:** contadores en Redis, compartidos entre instancias. Un script Lua cuenta y fija la expiración de forma atómica. Es una ventana fija: sencilla, aunque en el cambio de ventana admite hasta el doble en poco tiempo.
 - **Si Redis cae:** login y registro responden `503` (se prefiere rechazar a quedar sin protección). El resto de la API sigue funcionando.
 - **IP del cliente:** se usa la de la conexión, nunca `X-Forwarded-For` enviado por el cliente. Detrás de un proxy habrá que configurar la confianza en él.
 - **Sin bloqueo global de cuentas:** así nadie puede dejar fuera a otro usuario. A cambio, un ataque repartido entre muchas IP contra una cuenta no queda cubierto.
 - **Registro:** siempre crea un `CUSTOMER`; el primer `ADMIN` sale de variables de entorno.
-- **Pendiente:** no hay refresh tokens ni un tope de pedidos pendientes por usuario; el vencimiento acota cuánto dura una reserva, pero se puede volver a reservar.
+- **Pendiente:** no hay un tope de pedidos pendientes por usuario; el vencimiento acota cuánto dura una reserva, pero se puede volver a reservar.

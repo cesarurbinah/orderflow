@@ -27,15 +27,17 @@ public class AuthService {
     private final TokenService tokens;
     private final Clock clock;
     private final AuthThrottle throttle;
+    private final SessionService sessions;
     private final String dummyHash;
 
     public AuthService(AppUserRepository users, PasswordEncoder passwordEncoder, TokenService tokens, Clock clock,
-            AuthThrottle throttle) {
+            AuthThrottle throttle, SessionService sessions) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.tokens = tokens;
         this.clock = clock;
         this.throttle = throttle;
+        this.sessions = sessions;
         this.dummyHash = passwordEncoder.encode("dummy-password-for-constant-time");
     }
 
@@ -62,7 +64,29 @@ public class AuthService {
             throw new UnauthorizedException("Invalid email or password");
         }
         throttle.loginSucceeded(clientIp, request.email());
-        return tokens.issue(user.get());
+        return response(user.get(), sessions.open(user.get().getId()));
+    }
+
+    public TokenResponse refresh(String refreshToken) {
+        // La excepción se lanza aquí, con la transacción de rotación ya confirmada.
+        SessionService.Issued issued = sessions.rotate(refreshToken).orElseThrow(AuthService::invalidRefreshToken);
+        // El rol se lee de nuevo: un cambio de permisos se aplica en la siguiente renovación.
+        AppUser user = users.findById(issued.userId()).orElseThrow(AuthService::invalidRefreshToken);
+        return response(user, issued);
+    }
+
+    public void logout(String refreshToken) {
+        sessions.revoke(refreshToken);
+    }
+
+    private TokenResponse response(AppUser user, SessionService.Issued session) {
+        AccessToken access = tokens.issue(user);
+        return new TokenResponse(access.accessToken(), "Bearer", access.expiresIn(),
+                session.refreshToken(), session.expiresInSeconds());
+    }
+
+    private static UnauthorizedException invalidRefreshToken() {
+        return new UnauthorizedException("Invalid refresh token");
     }
 
     static String normalize(String email) {

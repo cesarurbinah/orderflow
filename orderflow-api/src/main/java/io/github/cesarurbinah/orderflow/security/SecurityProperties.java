@@ -8,7 +8,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 @ConfigurationProperties("orderflow.security")
 public record SecurityProperties(
         String jwtSecret,
-        @DefaultValue("PT1H") Duration tokenTtl,
+        @DefaultValue("PT15M") Duration tokenTtl,
+        @DefaultValue("P7D") Duration refreshTokenTtl,
         String adminEmail,
         String adminPassword) {
 }

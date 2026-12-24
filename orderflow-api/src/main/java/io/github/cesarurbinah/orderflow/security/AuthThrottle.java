@@ -1,10 +1,5 @@
 package io.github.cesarurbinah.orderflow.security;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
-
 import org.springframework.stereotype.Component;
 
 import io.github.cesarurbinah.orderflow.common.error.TooManyRequestsException;
@@ -47,12 +42,7 @@ class AuthThrottle {
 
     /** Se guarda un hash para no dejar correos en Redis. */
     private static String accountKey(String clientIp, String email) {
-        String value = ClientAddress.bucket(clientIp) + "|" + AuthService.normalize(email);
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
-            return "rate:login:account:" + HexFormat.of().formatHex(digest);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 is not available", e);
-        }
+        return "rate:login:account:"
+                + Sha256.hex(ClientAddress.bucket(clientIp) + "|" + AuthService.normalize(email));
     }
 }

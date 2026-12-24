@@ -24,7 +24,7 @@ public class TokenService {
         this.clock = clock;
     }
 
-    public TokenResponse issue(AppUser user) {
+    public AccessToken issue(AppUser user) {
         Instant now = clock.instant();
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .issuer(SecurityConfig.ISSUER)
@@ -35,6 +35,6 @@ public class TokenService {
                 .build();
         JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
         String token = encoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
-        return new TokenResponse(token, "Bearer", properties.tokenTtl().toSeconds());
+        return new AccessToken(token, properties.tokenTtl().toSeconds());
     }
 }

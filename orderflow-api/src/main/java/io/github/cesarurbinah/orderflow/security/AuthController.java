@@ -30,4 +30,16 @@ public class AuthController {
     public TokenResponse login(@Valid @RequestBody LoginRequest request, HttpServletRequest http) {
         return service.login(request, http.getRemoteAddr());
     }
+
+    @PostMapping("/refresh")
+    public TokenResponse refresh(@Valid @RequestBody RefreshRequest request) {
+        return service.refresh(request.refreshToken());
+    }
+
+    /** Responde igual con un token desconocido: cerrar una sesión dos veces no es un error. */
+    @PostMapping("/logout")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void logout(@Valid @RequestBody RefreshRequest request) {
+        service.logout(request.refreshToken());
+    }
 }
