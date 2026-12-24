@@ -11,6 +11,8 @@ import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.util.backoff.FixedBackOff;
 
 import io.github.cesarurbinah.orderflow.orders.OrderEvent;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.binder.MeterBinder;
 
 @Configuration
 @EnableConfigurationProperties(NotificationProperties.class)
@@ -28,5 +30,12 @@ class NotificationsConfig {
     @Bean
     DefaultErrorHandler kafkaErrorHandler(KafkaTemplate<Object, Object> template) {
         return new DefaultErrorHandler(new DeadLetterPublishingRecoverer(template), new FixedBackOff(1000, 2));
+    }
+
+    @Bean
+    MeterBinder pendingNotificationsGauge(NotificationStore store) {
+        return registry -> Gauge.builder("orderflow.notifications.pending", store, NotificationStore::countPending)
+                .description("Emails waiting to be sent")
+                .register(registry);
     }
 }

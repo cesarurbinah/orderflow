@@ -129,6 +129,26 @@ Cada usuario activa o desactiva sus correos en `/api/v1/notifications/preference
 - Lo que se omite por estar desactivado no se envía al reactivar.
 - **Antes de exponerlo en público:** el registro no comprueba que el correo sea de quien lo escribe.
 
+## Observabilidad
+
+```bash
+cd orderflow-api
+docker compose -f compose.full.yaml --profile monitoring up --build
+```
+
+- Grafana: <http://localhost:3000> (usuario `admin`, contraseña `orderflow-local` o `GRAFANA_ADMIN_PASSWORD`), panel **OrderFlow**.
+- Prometheus: <http://localhost:9090>.
+- Las métricas están en `/actuator/prometheus`, protegidas con el usuario `prometheus` y `ORDERFLOW_METRICS_PASSWORD`, o con el token de un ADMIN.
+
+| Métrica propia | Qué indica |
+|----------------|------------|
+| `orderflow_orders_total{type}` | Pedidos creados, confirmados, cancelados y vencidos |
+| `orderflow_notifications_total{result}` | Correos enviados, omitidos, reintentados y fallidos |
+| `orderflow_notifications_pending` | Correos en cola |
+| `orderflow_outbox_pending` | Eventos sin entregar a Kafka |
+
+Cada petición lleva un `X-Request-ID` que aparece en la respuesta y en sus logs. No se propaga a las tareas en segundo plano ni a Kafka. Con el perfil `prod` los logs salen en JSON.
+
 ## API (v1)
 
 | Método | Ruta | Descripción |

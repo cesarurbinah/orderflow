@@ -49,6 +49,30 @@ services:
     ports:
       - "127.0.0.1:8025:8025"
 
+  prometheus:
+    image: prom/prometheus:v3.15.1
+    profiles: [monitoring]
+    configs:
+      - source: metrics_password
+        target: /etc/prometheus/metrics_password
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - full-prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: grafana/grafana:13.3.1
+    profiles: [monitoring]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-orderflow-local}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+
   api:
     build: .
     depends_on:
@@ -62,6 +86,8 @@ services:
         condition: service_started
     environment:
       SPRING_DATA_REDIS_HOST: redis
+      SPRING_PROFILES_ACTIVE: prod
+      ORDERFLOW_METRICS_PASSWORD: ${ORDERFLOW_METRICS_PASSWORD:-orderflow-local}
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       ORDERFLOW_SMTP_HOST: ${ORDERFLOW_SMTP_HOST:-mailpit}
       ORDERFLOW_SMTP_PORT: ${ORDERFLOW_SMTP_PORT:-1025}
@@ -82,3 +108,9 @@ services:
 volumes:
   full-data:
   full-redis-data:
+  full-prometheus-data:
+
+# Las contraseñas por defecto son solo para probar en local.
+configs:
+  metrics_password:
+    content: ${ORDERFLOW_METRICS_PASSWORD:-orderflow-local}

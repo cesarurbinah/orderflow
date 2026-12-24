@@ -64,6 +64,12 @@ class NotificationStore {
                 .list();
     }
 
+    long countPending() {
+        return jdbc.sql("SELECT count(*) FROM notification WHERE status = 'PENDING'")
+                .query(Long.class)
+                .single();
+    }
+
     void markSent(long id) {
         jdbc.sql("UPDATE notification SET status = 'SENT', sent_at = :now WHERE id = :id")
                 .param("now", utc(clock.instant()))

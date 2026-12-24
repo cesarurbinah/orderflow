@@ -1,37 +1,65 @@
 package io.github.cesarurbinah.orderflow.orders;
 
+import java.util.EnumMap;
+import java.util.Locale;
+import java.util.Map;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 
 import io.github.cesarurbinah.orderflow.common.OptimisticRetry;
 import io.github.cesarurbinah.orderflow.common.PageResponse;
 import io.github.cesarurbinah.orderflow.security.CurrentUser;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 
 /** Los reintentos envuelven la transacción completa del pedido, no cada reserva por separado. */
 @Service
 public class OrderService {
 
-    private final OrderTransactions transactions;
+    private static final Logger log = LoggerFactory.getLogger(OrderService.class);
 
-    public OrderService(OrderTransactions transactions) {
+    private final OrderTransactions transactions;
+    private final Map<OrderEvent.Type, Counter> counters = new EnumMap<>(OrderEvent.Type.class);
+
+    public OrderService(OrderTransactions transactions, MeterRegistry registry) {
         this.transactions = transactions;
+        for (OrderEvent.Type type : OrderEvent.Type.values()) {
+            counters.put(type, Counter.builder("orderflow.orders")
+                    .description("Order state changes")
+                    .tag("type", type.name().toLowerCase(Locale.ROOT))
+                    .register(registry));
+        }
     }
 
     public OrderResponse create(OrderRequest request, CurrentUser user) {
-        return OptimisticRetry.execute(() -> transactions.create(request, user.id()));
+        OrderResponse order = OptimisticRetry.execute(() -> transactions.create(request, user.id()));
+        // Se cuenta después de confirmar la transacción: un reintento o un fallo no suman.
+        track(OrderEvent.Type.CREATED, order.id());
+        return order;
     }
 
     public OrderResponse confirm(Long id) {
-        return OptimisticRetry.execute(() -> transactions.confirm(id));
+        OrderResponse order = OptimisticRetry.execute(() -> transactions.confirm(id));
+        track(OrderEvent.Type.CONFIRMED, order.id());
+        return order;
     }
 
     public OrderResponse cancel(Long id, CurrentUser user) {
-        return OptimisticRetry.execute(() -> transactions.cancel(id, user));
+        OrderResponse order = OptimisticRetry.execute(() -> transactions.cancel(id, user));
+        track(OrderEvent.Type.CANCELLED, order.id());
+        return order;
     }
 
     /** Uso interno de la tarea programada; no se expone en la API. */
     boolean expire(Long id) {
-        return OptimisticRetry.execute(() -> transactions.expire(id));
+        boolean expired = OptimisticRetry.execute(() -> transactions.expire(id));
+        if (expired) {
+            track(OrderEvent.Type.EXPIRED, id);
+        }
+        return expired;
     }
 
     public OrderResponse get(Long id, CurrentUser user) {
@@ -40,5 +68,10 @@ public class OrderService {
 
     public PageResponse<OrderResponse> list(OrderStatus status, Pageable pageable, CurrentUser user) {
         return transactions.list(status, pageable, user);
+    }
+
+    private void track(OrderEvent.Type type, Long orderId) {
+        counters.get(type).increment();
+        log.info("Order {} {}", orderId, type.name().toLowerCase(Locale.ROOT));
     }
 }

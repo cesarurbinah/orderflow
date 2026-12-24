@@ -14,6 +14,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import io.github.cesarurbinah.orderflow.security.UserDirectory;
+import io.micrometer.core.instrument.MeterRegistry;
 
 /**
  * Envía los avisos pendientes. La entrega es "al menos una vez": si la aplicación se cae justo
@@ -32,14 +33,19 @@ class EmailDispatcher {
     private final JavaMailSender mailSender;
     private final NotificationProperties properties;
     private final Clock clock;
+    private final MeterRegistry registry;
 
     EmailDispatcher(NotificationStore store, UserDirectory users, JavaMailSender mailSender,
-            NotificationProperties properties, Clock clock) {
+            NotificationProperties properties, Clock clock, MeterRegistry registry) {
         this.store = store;
         this.users = users;
         this.mailSender = mailSender;
         this.properties = properties;
         this.clock = clock;
+        this.registry = registry;
+        for (String result : new String[] { "sent", "skipped", "retried", "failed" }) {
+            registry.counter("orderflow.notifications", "result", result);
+        }
     }
 
     @Scheduled(fixedDelayString = "${orderflow.notifications.dispatch-interval}",
@@ -52,27 +58,39 @@ class EmailDispatcher {
     private void deliver(PendingNotification notification) {
         // Las preferencias se consultan al enviar: desactivar descarta también lo que estaba en cola.
         if (!store.isEmailEnabled() || !store.isEmailEnabledFor(notification.userId())) {
-            store.markSkipped(notification.id());
+            skip(notification);
             return;
         }
         Optional<String> email = users.findEmail(notification.userId());
         if (email.isEmpty()) {
-            store.markSkipped(notification.id());
+            skip(notification);
             return;
         }
         try {
             mailSender.send(compose(email.get(), notification));
             store.markSent(notification.id());
+            count("sent");
         } catch (MailException e) {
             log.warn("Could not send notification {} (attempt {})", notification.id(), notification.attempts(), e);
             if (notification.attempts() >= properties.maxAttempts()) {
                 store.markFailed(notification.id());
+                count("failed");
             } else {
                 // Espera creciente: 1x, 2x, 4x...
                 long factor = 1L << Math.min(notification.attempts() - 1, 10);
                 store.retryAt(notification.id(), clock.instant().plus(properties.retryDelay().multipliedBy(factor)));
+                count("retried");
             }
         }
+    }
+
+    private void skip(PendingNotification notification) {
+        store.markSkipped(notification.id());
+        count("skipped");
+    }
+
+    private void count(String result) {
+        registry.counter("orderflow.notifications", "result", result).increment();
     }
 
     private SimpleMailMessage compose(String email, PendingNotification notification) {

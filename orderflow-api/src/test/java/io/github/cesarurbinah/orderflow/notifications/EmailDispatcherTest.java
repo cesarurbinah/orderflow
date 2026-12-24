@@ -1,5 +1,6 @@
 package io.github.cesarurbinah.orderflow.notifications;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doThrow;
@@ -24,6 +25,7 @@ import org.springframework.mail.javamail.JavaMailSender;
 
 import io.github.cesarurbinah.orderflow.orders.OrderEvent;
 import io.github.cesarurbinah.orderflow.security.UserDirectory;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 class EmailDispatcherTest {
 
@@ -32,9 +34,10 @@ class EmailDispatcherTest {
     private final NotificationStore store = mock(NotificationStore.class);
     private final UserDirectory users = mock(UserDirectory.class);
     private final JavaMailSender mailSender = mock(JavaMailSender.class);
+    private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     private final EmailDispatcher dispatcher = new EmailDispatcher(store, users, mailSender,
             new NotificationProperties("no-reply@test.local", 3, Duration.ofMinutes(1)),
-            Clock.fixed(NOW, ZoneOffset.UTC));
+            Clock.fixed(NOW, ZoneOffset.UTC), registry);
 
     @Test
     void nothingIsSentWhenEmailsAreDisabled() {
@@ -66,6 +69,7 @@ class EmailDispatcherTest {
         dispatcher.dispatch();
 
         verify(store).markFailed(7L);
+        assertThat(registry.get("orderflow.notifications").tag("result", "failed").counter().count()).isEqualTo(1);
     }
 
     private void pending(int attempts) {
