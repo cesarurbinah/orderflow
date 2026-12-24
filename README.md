@@ -49,6 +49,8 @@ cd orderflow-api
 ./mvnw verify            # pruebas unitarias y de integración (Testcontainers)
 ```
 
+Al arrancar la aplicación siempre se ejecuta `docker compose up`, y al detenerla se paran los contenedores (los datos de PostgreSQL se conservan).
+
 ## Autenticación y permisos
 
 Los secretos se leen de variables de entorno; ninguno está en el repositorio.
