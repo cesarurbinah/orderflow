@@ -29,6 +29,11 @@ public class OrderService {
         return OptimisticRetry.execute(() -> transactions.cancel(id, user));
     }
 
+    /** Uso interno de la tarea programada; no se expone en la API. */
+    boolean expire(Long id) {
+        return OptimisticRetry.execute(() -> transactions.expire(id));
+    }
+
     public OrderResponse get(Long id, CurrentUser user) {
         return transactions.get(id, user);
     }

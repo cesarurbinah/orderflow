@@ -38,13 +38,15 @@ public class OrderTransactions {
     private final ProductService productService;
     private final StockTransactions stock;
     private final Clock clock;
+    private final OrderProperties properties;
 
     public OrderTransactions(PurchaseOrderRepository orders, ProductService productService,
-            StockTransactions stock, Clock clock) {
+            StockTransactions stock, Clock clock, OrderProperties properties) {
         this.orders = orders;
         this.productService = productService;
         this.stock = stock;
         this.clock = clock;
+        this.properties = properties;
     }
 
     public OrderResponse create(OrderRequest request, Long customerId) {
@@ -62,7 +64,8 @@ public class OrderTransactions {
             Money unitPrice = new Money(product.price().amount(),
                     Currency.getInstance(product.price().currency()));
             if (order == null) {
-                order = new PurchaseOrder(customerId, unitPrice.currency(), now);
+                order = new PurchaseOrder(customerId, unitPrice.currency(), now,
+                        now.plus(properties.pendingTtl()));
             }
             order.addLine(product.id(), product.sku(), product.name(), line.quantity(), unitPrice);
             stock.apply(product.id(), new Reserve(line.quantity()));
@@ -73,6 +76,7 @@ public class OrderTransactions {
     public OrderResponse confirm(Long id) {
         PurchaseOrder order = find(id);
         order.confirm(clock.instant());
+        claim();
         order.getLines().forEach(line -> stock.apply(line.getProductId(), new Dispatch(line.getQuantity())));
         return OrderResponse.from(order);
     }
@@ -80,8 +84,30 @@ public class OrderTransactions {
     public OrderResponse cancel(Long id, CurrentUser user) {
         PurchaseOrder order = findVisibleTo(id, user);
         order.cancel(clock.instant());
+        claim();
         order.getLines().forEach(line -> stock.apply(line.getProductId(), new Release(line.getQuantity())));
         return OrderResponse.from(order);
+    }
+
+    /** Devuelve {@code false} si otro proceso ya cerró el pedido o todavía está en plazo. */
+    public boolean expire(Long id) {
+        PurchaseOrder order = find(id);
+        Instant now = clock.instant();
+        if (!order.isDue(now)) {
+            return false;
+        }
+        order.expire(now);
+        claim();
+        order.getLines().forEach(line -> stock.apply(line.getProductId(), new Release(line.getQuantity())));
+        return true;
+    }
+
+    /**
+     * Escribe el nuevo estado antes de tocar el stock. Así, si dos transacciones cierran el mismo
+     * pedido, la segunda espera y falla por versión, y al reintentar ve el estado real.
+     */
+    private void claim() {
+        orders.flush();
     }
 
     @Transactional(readOnly = true)

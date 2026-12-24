@@ -85,6 +85,12 @@ TOKEN=$(curl -s -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: appli
 
 Al superarlo, la API responde `429` con la cabecera `Retry-After`. Se ajusta con las propiedades `orderflow.rate-limit.*`.
 
+## Vencimiento de pedidos
+
+Un pedido `PENDING` mantiene su stock reservado 30 minutos (`orderflow.orders.pending-ttl`). Pasado el plazo ya no se puede confirmar, y una tarea que corre cada 30 segundos (`orderflow.orders.expiration-check-interval`) lo marca `EXPIRED` y devuelve el stock. La respuesta del pedido incluye `expiresAt`.
+
+Al migrar, los pedidos que ya estaban pendientes reciben 30 minutos desde ese momento.
+
 ## API (v1)
 
 | Método | Ruta | Descripción |
@@ -130,7 +136,8 @@ curl -X POST localhost:8080/api/v1/orders -H "Authorization: Bearer $TOKEN" -H '
 - **Auditoría:** cada operación exitosa deja un `stock_movement` en la misma transacción.
 - **Pedidos atómicos:** el pedido y el stock de todas sus líneas van en una transacción; si una línea falla, no se reserva nada. Los reintentos envuelven esa transacción completa.
 - **Sin interbloqueos:** las líneas se procesan ordenadas por producto, así todos los pedidos bloquean el stock en el mismo orden.
-- **Estados:** `PENDING` → `CONFIRMED` o `CANCELLED`, ambos finales. `@Version` en el pedido evita confirmar y cancelar a la vez.
+- **Estados:** `PENDING` → `CONFIRMED`, `CANCELLED` o `EXPIRED`, todos finales. El estado se escribe antes de tocar el stock: con `@Version`, solo una transacción puede cerrar el pedido.
+- **Vencimiento con varias instancias:** no necesita un bloqueo distribuido, porque la versión del pedido impide liberar el stock dos veces.
 - **Precio congelado:** cada línea guarda el precio del momento de la compra.
 - **Stock protegido:** reservar, liberar y despachar solo ocurre a través de pedidos.
 - **Módulos:** `orders` e `inventory` usan los servicios de otros módulos, nunca sus repositorios.
@@ -141,4 +148,4 @@ curl -X POST localhost:8080/api/v1/orders -H "Authorization: Bearer $TOKEN" -H '
 - **IP del cliente:** se usa la de la conexión, nunca `X-Forwarded-For` enviado por el cliente. Detrás de un proxy habrá que configurar la confianza en él.
 - **Sin bloqueo global de cuentas:** así nadie puede dejar fuera a otro usuario. A cambio, un ataque repartido entre muchas IP contra una cuenta no queda cubierto.
 - **Registro:** siempre crea un `CUSTOMER`; el primer `ADMIN` sale de variables de entorno.
-- **Pendiente:** no hay refresh tokens.
+- **Pendiente:** no hay refresh tokens ni un tope de pedidos pendientes por usuario; el vencimiento acota cuánto dura una reserva, pero se puede volver a reservar.

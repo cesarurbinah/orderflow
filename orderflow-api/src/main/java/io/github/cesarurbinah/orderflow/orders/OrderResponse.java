@@ -7,7 +7,7 @@ import io.github.cesarurbinah.orderflow.catalog.PriceResponse;
 import io.github.cesarurbinah.orderflow.common.Money;
 
 public record OrderResponse(Long id, OrderStatus status, List<OrderLineResponse> lines, PriceResponse total,
-        Instant createdAt, Instant updatedAt) {
+        Instant createdAt, Instant updatedAt, Instant expiresAt) {
 
     public static OrderResponse from(PurchaseOrder order) {
         List<OrderLineResponse> lines = order.getLines().stream()
@@ -19,6 +19,6 @@ public record OrderResponse(Long id, OrderStatus status, List<OrderLineResponse>
                 })
                 .toList();
         return new OrderResponse(order.getId(), order.getStatus(), lines, PriceResponse.from(order.total()),
-                order.getCreatedAt(), order.getUpdatedAt());
+                order.getCreatedAt(), order.getUpdatedAt(), order.getExpiresAt());
     }
 }

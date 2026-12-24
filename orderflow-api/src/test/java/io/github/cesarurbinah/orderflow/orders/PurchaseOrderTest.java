@@ -15,9 +15,10 @@ import io.github.cesarurbinah.orderflow.common.error.InvalidRequestException;
 class PurchaseOrderTest {
 
     static final Instant T0 = Instant.parse("2026-01-15T10:00:00Z");
-    static final Instant T1 = Instant.parse("2026-01-15T11:00:00Z");
+    static final Instant T1 = Instant.parse("2026-01-15T10:10:00Z");
+    static final Instant DEADLINE = Instant.parse("2026-01-15T10:30:00Z");
 
-    PurchaseOrder order = new PurchaseOrder(1L, Currency.getInstance("USD"), T0);
+    PurchaseOrder order = new PurchaseOrder(1L, Currency.getInstance("USD"), T0, DEADLINE);
 
     @Test
     void newOrderIsPendingWithZeroTotal() {
@@ -68,5 +69,25 @@ class PurchaseOrderTest {
         order.cancel(T1);
 
         assertThatThrownBy(() -> order.confirm(T1)).isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void ordersCannotBeConfirmedOnceTheDeadlineIsReached() {
+        assertThatThrownBy(() -> order.confirm(DEADLINE)).isInstanceOf(ConflictException.class);
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.PENDING);
+    }
+
+    @Test
+    void ordersCannotExpireBeforeTheDeadline() {
+        assertThatThrownBy(() -> order.expire(T1)).isInstanceOf(ConflictException.class);
+        assertThat(order.isDue(T1)).isFalse();
+    }
+
+    @Test
+    void dueOrdersExpireAndStayClosed() {
+        order.expire(DEADLINE);
+
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.EXPIRED);
+        assertThatThrownBy(() -> order.cancel(DEADLINE)).isInstanceOf(ConflictException.class);
     }
 }

@@ -63,15 +63,20 @@ public class PurchaseOrder {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    /** Plazo para confirmar. Se guarda por pedido: cambiar la configuración no afecta a los ya creados. */
+    @Column(name = "expires_at", updatable = false)
+    private Instant expiresAt;
+
     protected PurchaseOrder() { }
 
-    public PurchaseOrder(Long customerId, Currency currency, Instant now) {
+    public PurchaseOrder(Long customerId, Currency currency, Instant now, Instant expiresAt) {
         this.customerId = customerId;
         this.status = OrderStatus.PENDING;
         this.currency = currency;
         this.totalAmount = BigDecimal.ZERO;
         this.createdAt = now;
         this.updatedAt = now;
+        this.expiresAt = expiresAt;
     }
 
     /** El precio se copia al pedido: cambios posteriores en el catálogo no lo alteran. */
@@ -84,12 +89,28 @@ public class PurchaseOrder {
         totalAmount = total().plus(unitPrice.times(quantity)).amount();
     }
 
+    /** El plazo se comprueba aquí, sin depender de cuándo pase la tarea de vencimiento. */
     public void confirm(Instant now) {
+        if (isDue(now)) {
+            throw new ConflictException("Order " + id + " has expired and can no longer be confirmed");
+        }
         transitionTo(OrderStatus.CONFIRMED, now);
     }
 
     public void cancel(Instant now) {
         transitionTo(OrderStatus.CANCELLED, now);
+    }
+
+    public void expire(Instant now) {
+        if (status == OrderStatus.PENDING && !isDue(now)) {
+            throw new ConflictException("Order " + id + " has not reached its deadline");
+        }
+        transitionTo(OrderStatus.EXPIRED, now);
+    }
+
+    /** Sigue pendiente y ya se le acabó el plazo. */
+    public boolean isDue(Instant now) {
+        return status == OrderStatus.PENDING && !now.isBefore(expiresAt);
     }
 
     private void transitionTo(OrderStatus target, Instant now) {
@@ -122,6 +143,10 @@ public class PurchaseOrder {
 
     public List<OrderLine> getLines() {
         return Collections.unmodifiableList(lines);
+    }
+
+    public Instant getExpiresAt() {
+        return expiresAt;
     }
 
     public Instant getCreatedAt() {
