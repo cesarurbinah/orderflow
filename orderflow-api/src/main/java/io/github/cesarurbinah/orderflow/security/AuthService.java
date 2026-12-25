@@ -28,16 +28,18 @@ public class AuthService {
     private final Clock clock;
     private final AuthThrottle throttle;
     private final SessionService sessions;
+    private final EmailVerificationService verification;
     private final String dummyHash;
 
     public AuthService(AppUserRepository users, PasswordEncoder passwordEncoder, TokenService tokens, Clock clock,
-            AuthThrottle throttle, SessionService sessions) {
+            AuthThrottle throttle, SessionService sessions, EmailVerificationService verification) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.tokens = tokens;
         this.clock = clock;
         this.throttle = throttle;
         this.sessions = sessions;
+        this.verification = verification;
         this.dummyHash = passwordEncoder.encode("dummy-password-for-constant-time");
     }
 
@@ -51,7 +53,9 @@ public class AuthService {
             throw new ConflictException("Email is already registered");
         }
         AppUser user = new AppUser(email, passwordEncoder.encode(request.password()), Role.CUSTOMER, clock.instant());
-        return UserResponse.from(users.save(user));
+        AppUser saved = users.save(user);
+        verification.sendTo(saved.getId(), saved.getEmail());
+        return UserResponse.from(saved);
     }
 
     public TokenResponse login(LoginRequest request, String clientIp) {

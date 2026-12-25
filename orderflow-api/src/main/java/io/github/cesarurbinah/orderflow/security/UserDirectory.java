@@ -17,4 +17,8 @@ public class UserDirectory {
     public Optional<String> findEmail(Long userId) {
         return users.findById(userId).map(AppUser::getEmail);
     }
+
+    public boolean isEmailVerified(Long userId) {
+        return users.findById(userId).map(AppUser::isEmailVerified).orElse(false);
+    }
 }

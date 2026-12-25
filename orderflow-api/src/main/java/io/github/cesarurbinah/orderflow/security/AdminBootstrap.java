@@ -46,7 +46,12 @@ class AdminBootstrap implements ApplicationRunner {
                         log.warn("The configured admin email already belongs to a non-admin account");
                     }
                 },
-                () -> users.save(new AppUser(normalized, passwordEncoder.encode(password), Role.ADMIN,
-                        clock.instant())));
+                () -> {
+                    AppUser admin = new AppUser(normalized, passwordEncoder.encode(password), Role.ADMIN,
+                            clock.instant());
+                    // El correo del administrador lo define quien despliega la aplicación.
+                    admin.verifyEmail(clock.instant());
+                    users.save(admin);
+                });
     }
 }

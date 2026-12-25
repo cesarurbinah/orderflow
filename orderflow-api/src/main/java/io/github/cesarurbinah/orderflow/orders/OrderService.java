@@ -11,7 +11,9 @@ import org.springframework.stereotype.Service;
 
 import io.github.cesarurbinah.orderflow.common.OptimisticRetry;
 import io.github.cesarurbinah.orderflow.common.PageResponse;
+import io.github.cesarurbinah.orderflow.common.error.ForbiddenException;
 import io.github.cesarurbinah.orderflow.security.CurrentUser;
+import io.github.cesarurbinah.orderflow.security.UserDirectory;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 
@@ -22,10 +24,12 @@ public class OrderService {
     private static final Logger log = LoggerFactory.getLogger(OrderService.class);
 
     private final OrderTransactions transactions;
+    private final UserDirectory users;
     private final Map<OrderEvent.Type, Counter> counters = new EnumMap<>(OrderEvent.Type.class);
 
-    public OrderService(OrderTransactions transactions, MeterRegistry registry) {
+    public OrderService(OrderTransactions transactions, MeterRegistry registry, UserDirectory users) {
         this.transactions = transactions;
+        this.users = users;
         for (OrderEvent.Type type : OrderEvent.Type.values()) {
             counters.put(type, Counter.builder("orderflow.orders")
                     .description("Order state changes")
@@ -35,6 +39,10 @@ public class OrderService {
     }
 
     public OrderResponse create(OrderRequest request, CurrentUser user) {
+        // Los pedidos generan correos: sin verificar, se podría escribir a la dirección de otra persona.
+        if (!users.isEmailVerified(user.id())) {
+            throw new ForbiddenException("Verify your email before placing orders");
+        }
         OrderResponse order = OptimisticRetry.execute(() -> transactions.create(request, user.id()));
         // Se cuenta después de confirmar la transacción: un reintento o un fallo no suman.
         track(OrderEvent.Type.CREATED, order.id());

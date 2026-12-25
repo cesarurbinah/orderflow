@@ -6,12 +6,14 @@ import java.util.Objects;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties("orderflow.rate-limit")
-public record RateLimitProperties(Rule loginPerAccount, Rule loginPerIp, Rule registerPerIp) {
+public record RateLimitProperties(Rule loginPerAccount, Rule loginPerIp, Rule registerPerIp,
+        Rule verificationPerUser) {
 
     public RateLimitProperties {
         Objects.requireNonNull(loginPerAccount, "login-per-account is required");
         Objects.requireNonNull(loginPerIp, "login-per-ip is required");
         Objects.requireNonNull(registerPerIp, "register-per-ip is required");
+        Objects.requireNonNull(verificationPerUser, "verification-per-user is required");
     }
 
     /** Cuántos intentos se admiten dentro de cada ventana de tiempo. */

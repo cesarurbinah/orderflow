@@ -14,7 +14,9 @@ public final class TestAuth {
 
     public static String bearer(AppUserRepository users, TokenService tokens, Role role) {
         String email = role.name().toLowerCase() + "-" + System.nanoTime() + "@test.local";
-        AppUser user = users.save(new AppUser(email, "not-used-to-log-in", role, Instant.now()));
+        AppUser account = new AppUser(email, "not-used-to-log-in", role, Instant.now());
+        account.verifyEmail(Instant.now());
+        AppUser user = users.save(account);
         return "Bearer " + tokens.issue(user).accessToken();
     }
 }

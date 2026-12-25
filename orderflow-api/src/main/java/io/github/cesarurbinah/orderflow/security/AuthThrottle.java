@@ -34,6 +34,10 @@ class AuthThrottle {
         require("rate:register:ip:" + ClientAddress.bucket(clientIp), properties.registerPerIp());
     }
 
+    void checkVerificationEmail(Long userId) {
+        require("rate:verify:user:" + userId, properties.verificationPerUser());
+    }
+
     private void require(String key, RateLimitProperties.Rule rule) {
         limiter.tryAcquire(key, rule).ifPresent(wait -> {
             throw new TooManyRequestsException(wait);

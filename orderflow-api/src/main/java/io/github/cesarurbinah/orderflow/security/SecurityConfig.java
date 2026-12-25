@@ -122,6 +122,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/orders/**").authenticated()
                         .requestMatchers("/api/v1/notifications/settings").hasRole("ADMIN")
                         .requestMatchers("/api/v1/notifications/preferences").authenticated()
+                        .requestMatchers("/api/v1/account/**").authenticated()
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(server -> server
                         .authenticationEntryPoint(unauthorized())

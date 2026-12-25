@@ -32,6 +32,9 @@ public class AppUser {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Column(name = "email_verified_at")
+    private Instant emailVerifiedAt;
+
     protected AppUser() { }
 
     public AppUser(String email, String passwordHash, Role role, Instant now) {
@@ -55,5 +58,15 @@ public class AppUser {
 
     public Role getRole() {
         return role;
+    }
+
+    public boolean isEmailVerified() {
+        return emailVerifiedAt != null;
+    }
+
+    public void verifyEmail(Instant now) {
+        if (emailVerifiedAt == null) {
+            emailVerifiedAt = now;
+        }
     }
 }

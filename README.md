@@ -42,6 +42,7 @@ flowchart LR
 - Spring Security con JWT (HS256) y roles `ADMIN` / `CUSTOMER`
 - Errores en formato `ProblemDetail` (RFC 9457)
 - JUnit 5, Mockito, AssertJ y Testcontainers
+- Observabilidad: Micrometer, Prometheus y Grafana; logs JSON (ECS) y `X-Request-ID`
 - OpenAPI con Swagger UI, Docker multietapa y GitHub Actions
 
 ## Desarrollo
@@ -107,6 +108,15 @@ Un pedido `PENDING` mantiene su stock reservado 30 minutos (`orderflow.orders.pe
 
 Al migrar, los pedidos que ya estaban pendientes reciben 30 minutos desde ese momento.
 
+## Verificación de correo
+
+Al registrarse llega un enlace válido 24 horas. Se puede iniciar sesión sin abrirlo, pero **crear pedidos exige el correo verificado** (`403`). En local el mensaje aparece en Mailpit.
+
+- El enlace muestra un botón de confirmación, para que los filtros de correo que visitan enlaces no verifiquen nada.
+- Sirve una sola vez, y pedir otro invalida el anterior (máximo 3 reenvíos por hora).
+- Un frontend puede recibir el enlace (`ORDERFLOW_VERIFICATION_URL`) y enviar `{"token":"..."}` por `POST` a `/api/v1/auth/verify-email`.
+- Las cuentas anteriores a esta función quedaron verificadas, igual que el administrador inicial.
+
 ## Notificaciones por correo
 
 Cada vez que un pedido se crea, confirma, cancela o vence, su dueño recibe un correo. El evento se guarda junto al pedido (outbox), se publica en el topic `orderflow.order-events` y el módulo `notifications` lo envía.
@@ -127,7 +137,6 @@ Cada usuario activa o desactiva sus correos en `/api/v1/notifications/preference
 - Un mensaje que no se puede procesar termina en `orderflow.order-events-dlt`.
 - La entrega es "al menos una vez": tras una caída puede repetirse un correo.
 - Lo que se omite por estar desactivado no se envía al reactivar.
-- **Antes de exponerlo en público:** el registro no comprueba que el correo sea de quien lo escribe.
 
 ## Observabilidad
 
@@ -169,6 +178,9 @@ Cada petición lleva un `X-Request-ID` que aparece en la respuesta y en sus logs
 | GET | `/api/v1/orders?status=` · `/{id}` | Listar / consultar |
 | POST | `/api/v1/auth/register` · `/login` | Crear cuenta / obtener tokens |
 | POST | `/api/v1/auth/refresh` · `/logout` | Renovar tokens / cerrar la sesión |
+| GET · POST | `/api/v1/auth/verify-email` | Página de confirmación / verificar el correo |
+| GET | `/api/v1/account` | Mi cuenta y si está verificada |
+| POST | `/api/v1/account/verification-email` | Reenviar el enlace |
 | POST | `/api/v1/orders/{id}/confirm` | Confirmar (despacha lo reservado) |
 | POST | `/api/v1/orders/{id}/cancel` | Cancelar (libera lo reservado) |
 | GET · PUT | `/api/v1/notifications/preferences` | Mis correos activados o no |

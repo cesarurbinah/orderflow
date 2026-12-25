@@ -195,7 +195,9 @@ class NotificationIntegrationTest {
 
     private AppUser newUser(Role role) {
         String email = "mail-" + System.nanoTime() + "@test.local";
-        return users.save(new AppUser(email, "not-used-to-log-in", role, Instant.now()));
+        AppUser user = new AppUser(email, "not-used-to-log-in", role, Instant.now());
+        user.verifyEmail(Instant.now());
+        return users.save(user);
     }
 
     private String bearer(AppUser user) {
