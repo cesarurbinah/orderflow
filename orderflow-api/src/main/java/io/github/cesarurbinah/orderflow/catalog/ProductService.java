@@ -50,6 +50,14 @@ public class ProductService {
     }
 
     @Transactional(readOnly = true)
+    public PageResponse<ProductResponse> search(String name, Pageable pageable) {
+        Page<Product> page = name == null || name.isBlank()
+                ? products.findByActiveTrue(pageable)
+                : products.findByActiveTrueAndNameContainingIgnoreCase(name.strip(), pageable);
+        return PageResponse.from(page.map(ProductResponse::from));
+    }
+
+    @Transactional(readOnly = true)
     public PageResponse<ProductResponse> list(Long categoryId, Pageable pageable) {
         pageable.getSort().forEach(order -> {
             if (!SORTABLE_PROPERTIES.contains(order.getProperty())) {

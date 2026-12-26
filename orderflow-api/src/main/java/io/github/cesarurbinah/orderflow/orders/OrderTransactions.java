@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.Currency;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
@@ -19,6 +20,7 @@ import io.github.cesarurbinah.orderflow.catalog.ProductResponse;
 import io.github.cesarurbinah.orderflow.catalog.ProductService;
 import io.github.cesarurbinah.orderflow.common.Money;
 import io.github.cesarurbinah.orderflow.common.PageResponse;
+import io.github.cesarurbinah.orderflow.common.error.ConflictException;
 import io.github.cesarurbinah.orderflow.common.error.InvalidRequestException;
 import io.github.cesarurbinah.orderflow.common.error.ResourceNotFoundException;
 import io.github.cesarurbinah.orderflow.inventory.StockOperation.Dispatch;
@@ -41,24 +43,34 @@ public class OrderTransactions {
     private final Clock clock;
     private final OrderProperties properties;
     private final ApplicationEventPublisher events;
+    private final IdempotencyStore idempotency;
 
     public OrderTransactions(PurchaseOrderRepository orders, ProductService productService,
             StockTransactions stock, Clock clock, OrderProperties properties,
-            ApplicationEventPublisher events) {
+            ApplicationEventPublisher events, IdempotencyStore idempotency) {
         this.orders = orders;
         this.productService = productService;
         this.stock = stock;
         this.clock = clock;
         this.properties = properties;
         this.events = events;
+        this.idempotency = idempotency;
     }
 
-    public OrderResponse create(OrderRequest request, Long customerId) {
+    public OrderCreation create(OrderRequest request, Long customerId, String idempotencyKey) {
         List<OrderLineRequest> requested = request.lines().stream()
                 .sorted(Comparator.comparing(OrderLineRequest::productId))
                 .toList();
         if (requested.stream().map(OrderLineRequest::productId).distinct().count() != requested.size()) {
             throw new InvalidRequestException("Each product can appear only once in an order");
+        }
+
+        // La clave se reserva antes de tocar el stock, en la misma transacción que el pedido.
+        String fingerprint = requested.stream()
+                .map(line -> line.productId() + ":" + line.quantity())
+                .collect(Collectors.joining(","));
+        if (idempotencyKey != null && !idempotency.claim(customerId, idempotencyKey, fingerprint)) {
+            return replay(customerId, idempotencyKey, fingerprint);
         }
 
         Instant now = clock.instant();
@@ -76,7 +88,18 @@ public class OrderTransactions {
         }
         PurchaseOrder saved = orders.save(order);
         publish(saved, OrderEvent.Type.CREATED, now);
-        return OrderResponse.from(saved);
+        if (idempotencyKey != null) {
+            idempotency.complete(customerId, idempotencyKey, saved.getId());
+        }
+        return new OrderCreation(OrderResponse.from(saved), false);
+    }
+
+    private OrderCreation replay(Long customerId, String key, String fingerprint) {
+        IdempotencyStore.Stored stored = idempotency.find(customerId, key);
+        if (!stored.fingerprint().equals(fingerprint)) {
+            throw new ConflictException("Idempotency-Key was already used with a different order");
+        }
+        return new OrderCreation(OrderResponse.from(find(stored.orderId())), true);
     }
 
     public OrderResponse confirm(Long id) {

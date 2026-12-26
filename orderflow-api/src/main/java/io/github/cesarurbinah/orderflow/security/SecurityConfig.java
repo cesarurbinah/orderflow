@@ -102,8 +102,24 @@ public class SecurityConfig {
                 && request.getRequestURI().equals(request.getContextPath() + "/actuator/prometheus");
     }
 
+    /** El servidor MCP solo admite claves personales: ni JWT, ni las claves sirven en la API REST. */
     @Bean
     @Order(2)
+    SecurityFilterChain mcpFilterChain(HttpSecurity http, ApiKeyService apiKeys) throws Exception {
+        return http
+                .securityMatcher("/mcp", "/mcp/**")
+                .csrf(AbstractHttpConfigurer::disable)
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
+                .oauth2ResourceServer(server -> server
+                        .authenticationEntryPoint(unauthorized())
+                        .opaqueToken(opaque -> opaque.introspector(apiKeys::authenticate)))
+                .exceptionHandling(errors -> errors.authenticationEntryPoint(unauthorized()))
+                .build();
+    }
+
+    @Bean
+    @Order(3)
     SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         return http
                 // Sin cookies de sesión no hay nada que un CSRF pueda aprovechar.

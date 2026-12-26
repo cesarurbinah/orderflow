@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/cesarurbinah/orderflow/actions/workflows/ci.yml/badge.svg)](https://github.com/cesarurbinah/orderflow/actions/workflows/ci.yml)
 
-API REST de catálogo, inventario y pedidos con Java 21 y Spring Boot, construida como **monolito modular**: un solo servicio desplegable, con un paquete por módulo (`catalog`, `inventory`, `orders`, `security` y `notifications`) y una capa `common` compartida.
+API REST de catálogo, inventario y pedidos con Java 21 y Spring Boot, construida como **monolito modular**: un solo servicio desplegable, con un paquete por módulo (`catalog`, `inventory`, `orders`, `security`, `notifications` y `mcp`) y una capa `common` compartida.
 
 ## Pruébalo
 
@@ -41,6 +41,7 @@ flowchart LR
 - Kafka 4 y Spring Modulith (outbox) para los eventos de pedidos; correo por SMTP
 - Spring Security con JWT (HS256) y roles `ADMIN` / `CUSTOMER`
 - Errores en formato `ProblemDetail` (RFC 9457)
+- Servidor MCP con Spring AI, claves personales e `Idempotency-Key`
 - JUnit 5, Mockito, AssertJ y Testcontainers
 - Observabilidad: Micrometer, Prometheus y Grafana; logs JSON (ECS) y `X-Request-ID`
 - OpenAPI con Swagger UI, Docker multietapa y GitHub Actions
@@ -158,6 +159,27 @@ docker compose -f compose.full.yaml --profile monitoring up --build
 
 Cada petición lleva un `X-Request-ID` que aparece en la respuesta y en sus logs. No se propaga a las tareas en segundo plano ni a Kafka. Con el perfil `prod` los logs salen en JSON.
 
+## Usarlo desde un agente de IA (MCP)
+
+La API incluye un servidor [MCP](https://modelcontextprotocol.io) en `/mcp` (HTTP, sin sesiones). Un agente puede buscar productos, crear pedidos, consultarlos y cancelarlos.
+
+1. Con la sesión iniciada y el correo verificado, crea una clave en `POST /api/v1/account/api-keys` con `{"name": "mi-agente"}`. Solo se muestra una vez.
+2. Conecta el cliente. Por ejemplo, con Claude Code:
+
+```bash
+claude mcp add --transport http orderflow http://localhost:8080/mcp \
+  --header "Authorization: Bearer of_..."
+```
+
+- La clave vence a los 30 días (configurable hasta 90), se revoca con `DELETE /api/v1/account/api-keys/{id}` y solo sirve en `/mcp`. Máximo 5 activas por usuario.
+- El agente actúa siempre como cliente, aunque la clave sea de un administrador: ve solo sus pedidos y no puede confirmarlos.
+- La autenticación es por cabecera. Los clientes que solo admiten OAuth no pueden conectarse.
+- Todavía no hay límite de peticiones en `/mcp`.
+
+## Repetir sin duplicar (`Idempotency-Key`)
+
+`POST /api/v1/orders` acepta la cabecera `Idempotency-Key`. Repetir la petición con la misma clave devuelve el mismo pedido (con `Idempotent-Replayed: true`) sin reservar stock otra vez; con un contenido distinto responde `409`. Las claves son de cada usuario y se recuerdan 24 horas. En MCP es obligatoria al crear un pedido.
+
 ## API (v1)
 
 | Método | Ruta | Descripción |
@@ -181,6 +203,8 @@ Cada petición lleva un `X-Request-ID` que aparece en la respuesta y en sus logs
 | GET · POST | `/api/v1/auth/verify-email` | Página de confirmación / verificar el correo |
 | GET | `/api/v1/account` | Mi cuenta y si está verificada |
 | POST | `/api/v1/account/verification-email` | Reenviar el enlace |
+| GET · POST | `/api/v1/account/api-keys` | Listar y crear claves para MCP |
+| DELETE | `/api/v1/account/api-keys/{id}` | Revocar una clave |
 | POST | `/api/v1/orders/{id}/confirm` | Confirmar (despacha lo reservado) |
 | POST | `/api/v1/orders/{id}/cancel` | Cancelar (libera lo reservado) |
 | GET · PUT | `/api/v1/notifications/preferences` | Mis correos activados o no |

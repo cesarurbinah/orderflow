@@ -16,4 +16,7 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
 
     @EntityGraph(attributePaths = "category")
     Page<Product> findByActiveTrueAndCategoryId(Long categoryId, Pageable pageable);
+
+    @EntityGraph(attributePaths = "category")
+    Page<Product> findByActiveTrueAndNameContainingIgnoreCase(String name, Pageable pageable);
 }

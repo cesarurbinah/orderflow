@@ -39,14 +39,25 @@ public class OrderService {
     }
 
     public OrderResponse create(OrderRequest request, CurrentUser user) {
+        return create(request, user, null).order();
+    }
+
+    /** Con una Idempotency-Key, repetir la petición devuelve el mismo pedido. */
+    public OrderCreation create(OrderRequest request, CurrentUser user, String idempotencyKey) {
         // Los pedidos generan correos: sin verificar, se podría escribir a la dirección de otra persona.
         if (!users.isEmailVerified(user.id())) {
             throw new ForbiddenException("Verify your email before placing orders");
         }
-        OrderResponse order = OptimisticRetry.execute(() -> transactions.create(request, user.id()));
-        // Se cuenta después de confirmar la transacción: un reintento o un fallo no suman.
-        track(OrderEvent.Type.CREATED, order.id());
-        return order;
+        if (idempotencyKey != null) {
+            IdempotencyStore.validate(idempotencyKey);
+        }
+        OrderCreation creation = OptimisticRetry
+                .execute(() -> transactions.create(request, user.id(), idempotencyKey));
+        // Se cuenta después de confirmar la transacción: un fallo o una repetición no suman.
+        if (!creation.replayed()) {
+            track(OrderEvent.Type.CREATED, creation.order().id());
+        }
+        return creation;
     }
 
     public OrderResponse confirm(Long id) {
