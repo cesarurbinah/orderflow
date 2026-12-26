@@ -52,7 +52,7 @@ public class OrderService {
             IdempotencyStore.validate(idempotencyKey);
         }
         OrderCreation creation = OptimisticRetry
-                .execute(() -> transactions.create(request, user.id(), idempotencyKey));
+                .execute(() -> transactions.create(request, user, idempotencyKey));
         // Se cuenta después de confirmar la transacción: un fallo o una repetición no suman.
         if (!creation.replayed()) {
             track(OrderEvent.Type.CREATED, creation.order().id());

@@ -19,6 +19,8 @@ public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, Lo
             """)
     List<Long> findDueIds(@Param("now") Instant now, Limit limit);
 
+    long countByCustomerIdAndStatus(Long customerId, OrderStatus status);
+
     Page<PurchaseOrder> findByStatus(OrderStatus status, Pageable pageable);
 
     Page<PurchaseOrder> findByCustomerId(Long customerId, Pageable pageable);

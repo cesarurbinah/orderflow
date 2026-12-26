@@ -38,6 +38,7 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtGra
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.AccessDeniedHandler;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 
@@ -105,7 +106,8 @@ public class SecurityConfig {
     /** El servidor MCP solo admite claves personales: ni JWT, ni las claves sirven en la API REST. */
     @Bean
     @Order(2)
-    SecurityFilterChain mcpFilterChain(HttpSecurity http, ApiKeyService apiKeys) throws Exception {
+    SecurityFilterChain mcpFilterChain(HttpSecurity http, ApiKeyService apiKeys, AuthThrottle throttle)
+            throws Exception {
         return http
                 .securityMatcher("/mcp", "/mcp/**")
                 .csrf(AbstractHttpConfigurer::disable)
@@ -115,6 +117,8 @@ public class SecurityConfig {
                         .authenticationEntryPoint(unauthorized())
                         .opaqueToken(opaque -> opaque.introspector(apiKeys::authenticate)))
                 .exceptionHandling(errors -> errors.authenticationEntryPoint(unauthorized()))
+                // Después de identificar la clave y antes de ejecutar nada.
+                .addFilterBefore(new McpRateLimitFilter(throttle), AuthorizationFilter.class)
                 .build();
     }
 

@@ -37,7 +37,7 @@ import io.github.cesarurbinah.orderflow.security.Role;
 import io.github.cesarurbinah.orderflow.security.TokenService;
 
 /** Claves personales, herramientas MCP e Idempotency-Key, de extremo a extremo. */
-@SpringBootTest
+@SpringBootTest(properties = "orderflow.orders.max-pending-per-user=3")
 @Import(TestcontainersConfiguration.class)
 class McpIntegrationTest {
 
@@ -202,6 +202,52 @@ class McpIntegrationTest {
             }
             assertThat(locations).containsOnly(locations.get(0));
             assertStock(18, 2);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void pendingOrdersAreCappedPerCustomer() throws Exception {
+        String jwt = customer();
+        String firstKey = "cap-" + System.nanoTime();
+        String firstOrder = order(jwt, firstKey, 1).getHeader(HttpHeaders.LOCATION);
+        assertThat(order(jwt, "cap-b-" + System.nanoTime(), 1).getStatus()).isEqualTo(201);
+        assertThat(order(jwt, "cap-c-" + System.nanoTime(), 1).getStatus()).isEqualTo(201);
+
+        assertThat(order(jwt, "cap-d-" + System.nanoTime(), 1).getStatus()).isEqualTo(409);
+        // Repetir un pedido que ya existe no cuenta como uno nuevo.
+        assertThat(order(jwt, firstKey, 1).getStatus()).isEqualTo(201);
+
+        String id = firstOrder.substring(firstOrder.lastIndexOf('/') + 1);
+        assertThat(send(post("/api/v1/orders/" + id + "/cancel"), jwt).getStatus()).isEqualTo(200);
+        assertThat(order(jwt, "cap-e-" + System.nanoTime(), 1).getStatus()).isEqualTo(201);
+    }
+
+    @Test
+    void simultaneousOrdersCannotExceedTheCap() throws Exception {
+        String jwt = customer();
+        int requests = 8;
+        ExecutorService pool = Executors.newFixedThreadPool(requests);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<Integer>> futures = new ArrayList<>();
+            for (int i = 0; i < requests; i++) {
+                String idempotencyKey = "cap-burst-" + i + "-" + System.nanoTime();
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return order(jwt, idempotencyKey, 1).getStatus();
+                }));
+            }
+            start.countDown();
+
+            List<Integer> statuses = new ArrayList<>();
+            for (Future<Integer> future : futures) {
+                statuses.add(future.get(30, TimeUnit.SECONDS));
+            }
+            assertThat(statuses).filteredOn(status -> status == 201).hasSize(3);
+            assertThat(statuses).filteredOn(status -> status == 409).hasSize(requests - 3);
+            assertStock(17, 3);
         } finally {
             pool.shutdownNow();
         }

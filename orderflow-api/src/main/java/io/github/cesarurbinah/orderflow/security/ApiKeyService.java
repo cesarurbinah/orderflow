@@ -110,6 +110,13 @@ class ApiKeyService {
         }
     }
 
+    public void revokeAll(Long userId) {
+        jdbc.sql("UPDATE api_key SET revoked_at = :now WHERE user_id = :userId AND revoked_at IS NULL")
+                .param("now", utc(clock.instant()))
+                .param("userId", userId)
+                .update();
+    }
+
     /** Identifica al dueño de una clave vigente. La autoridad no concede ningún rol de la API. */
     public OAuth2AuthenticatedPrincipal authenticate(String key) {
         String userId = jdbc.sql("""

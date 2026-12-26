@@ -25,13 +25,16 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
+import io.github.cesarurbinah.orderflow.TestAuth;
 import io.github.cesarurbinah.orderflow.TestcontainersConfiguration;
+import com.jayway.jsonpath.JsonPath;
 
 /** Cada prueba usa su propia IP para no compartir contadores con las demás. */
 @SpringBootTest(properties = {
         "orderflow.rate-limit.login-per-account.attempts=5",
         "orderflow.rate-limit.login-per-ip.attempts=10",
-        "orderflow.rate-limit.register-per-ip.attempts=3" })
+        "orderflow.rate-limit.register-per-ip.attempts=3",
+        "orderflow.rate-limit.mcp-per-user.attempts=3" })
 @Import(TestcontainersConfiguration.class)
 class AuthRateLimitIntegrationTest {
 
@@ -42,6 +45,12 @@ class AuthRateLimitIntegrationTest {
 
     @Autowired
     RateLimiter limiter;
+
+    @Autowired
+    AppUserRepository users;
+
+    @Autowired
+    TokenService tokens;
 
     MockMvc mockMvc;
 
@@ -144,7 +153,40 @@ class AuthRateLimitIntegrationTest {
         assertThat(limiter.tryAcquire(key, rule)).isEmpty();
     }
 
+    @Test
+    void mcpRequestsAreLimitedPerUserAcrossKeys() throws Exception {
+        String jwt = TestAuth.bearer(users, tokens, Role.CUSTOMER);
+        String first = apiKey(jwt);
+        String second = apiKey(jwt);
+        for (int i = 0; i < 3; i++) {
+            assertThat(listTools(first).getStatus()).isEqualTo(200);
+        }
+
+        MockHttpServletResponse blocked = listTools(second);
+
+        assertThat(blocked.getStatus()).isEqualTo(429);
+        assertThat(blocked.getHeader(HttpHeaders.RETRY_AFTER)).isNotNull();
+    }
+
     // ---- helpers ----
+
+    private String apiKey(String jwt) throws Exception {
+        String body = mockMvc.perform(post("/api/v1/account/api-keys")
+                        .header(HttpHeaders.AUTHORIZATION, jwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"limit\"}"))
+                .andReturn().getResponse().getContentAsString();
+        return "Bearer " + JsonPath.<String>read(body, "$.key");
+    }
+
+    private MockHttpServletResponse listTools(String key) throws Exception {
+        return mockMvc.perform(post("/mcp")
+                        .header(HttpHeaders.AUTHORIZATION, key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.APPLICATION_JSON, MediaType.TEXT_EVENT_STREAM)
+                        .content("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"))
+                .andReturn().getResponse();
+    }
 
     private String registered(String ip) throws Exception {
         String email = uniqueEmail();

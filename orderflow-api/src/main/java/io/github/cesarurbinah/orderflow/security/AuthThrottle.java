@@ -38,6 +38,20 @@ class AuthThrottle {
         require("rate:verify:user:" + userId, properties.verificationPerUser());
     }
 
+    void checkMcp(String userId) {
+        require("rate:mcp:user:" + userId, properties.mcpPerUser());
+    }
+
+    void checkPasswordChange(Long userId) {
+        require("rate:password:user:" + userId, properties.loginPerAccount());
+    }
+
+    /** Por IP y por correo, exista o no la cuenta: el límite no revela quién está registrado. */
+    void checkPasswordReset(String clientIp, String email) {
+        require("rate:reset:ip:" + ClientAddress.bucket(clientIp), properties.registerPerIp());
+        require("rate:reset:email:" + Sha256.hex(AuthService.normalize(email)), properties.verificationPerUser());
+    }
+
     private void require(String key, RateLimitProperties.Rule rule) {
         limiter.tryAcquire(key, rule).ifPresent(wait -> {
             throw new TooManyRequestsException(wait);

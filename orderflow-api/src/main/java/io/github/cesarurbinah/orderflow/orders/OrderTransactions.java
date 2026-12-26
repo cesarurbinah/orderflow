@@ -44,10 +44,11 @@ public class OrderTransactions {
     private final OrderProperties properties;
     private final ApplicationEventPublisher events;
     private final IdempotencyStore idempotency;
+    private final PendingOrderLimit pendingLimit;
 
     public OrderTransactions(PurchaseOrderRepository orders, ProductService productService,
             StockTransactions stock, Clock clock, OrderProperties properties,
-            ApplicationEventPublisher events, IdempotencyStore idempotency) {
+            ApplicationEventPublisher events, IdempotencyStore idempotency, PendingOrderLimit pendingLimit) {
         this.orders = orders;
         this.productService = productService;
         this.stock = stock;
@@ -55,9 +56,11 @@ public class OrderTransactions {
         this.properties = properties;
         this.events = events;
         this.idempotency = idempotency;
+        this.pendingLimit = pendingLimit;
     }
 
-    public OrderCreation create(OrderRequest request, Long customerId, String idempotencyKey) {
+    public OrderCreation create(OrderRequest request, CurrentUser customer, String idempotencyKey) {
+        Long customerId = customer.id();
         List<OrderLineRequest> requested = request.lines().stream()
                 .sorted(Comparator.comparing(OrderLineRequest::productId))
                 .toList();
@@ -71,6 +74,10 @@ public class OrderTransactions {
                 .collect(Collectors.joining(","));
         if (idempotencyKey != null && !idempotency.claim(customerId, idempotencyKey, fingerprint)) {
             return replay(customerId, idempotencyKey, fingerprint);
+        }
+        // Va después de la repetición: reintentar un pedido ya creado nunca choca con el tope.
+        if (!customer.admin()) {
+            pendingLimit.check(customerId);
         }
 
         Instant now = clock.instant();

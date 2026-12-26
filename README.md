@@ -174,7 +174,17 @@ claude mcp add --transport http orderflow http://localhost:8080/mcp \
 - La clave vence a los 30 días (configurable hasta 90), se revoca con `DELETE /api/v1/account/api-keys/{id}` y solo sirve en `/mcp`. Máximo 5 activas por usuario.
 - El agente actúa siempre como cliente, aunque la clave sea de un administrador: ve solo sus pedidos y no puede confirmarlos.
 - La autenticación es por cabecera. Los clientes que solo admiten OAuth no pueden conectarse.
-- Todavía no hay límite de peticiones en `/mcp`.
+- Cada usuario puede hacer 60 peticiones por minuto a `/mcp`, sumando todas sus claves; al pasarse responde `429`.
+
+## Contraseñas
+
+- **Cambiarla:** `POST /api/v1/account/password` con `currentPassword` y `newPassword`.
+- **Recuperarla:** `POST /api/v1/auth/forgot-password` con `{"email": "..."}`. Responde `202` exista o no la cuenta. El enlace llega por correo, vence a los 30 minutos y sirve una vez.
+- En ambos casos se cierran las sesiones y se revocan las claves personales. Un token de acceso ya emitido vale hasta que vence (15 minutos).
+
+## Tope de pedidos pendientes
+
+Cada cliente puede tener 5 pedidos sin confirmar (`orderflow.orders.max-pending-per-user`); el siguiente responde `409`. Los administradores no tienen tope.
 
 ## Repetir sin duplicar (`Idempotency-Key`)
 
@@ -205,6 +215,9 @@ claude mcp add --transport http orderflow http://localhost:8080/mcp \
 | POST | `/api/v1/account/verification-email` | Reenviar el enlace |
 | GET · POST | `/api/v1/account/api-keys` | Listar y crear claves para MCP |
 | DELETE | `/api/v1/account/api-keys/{id}` | Revocar una clave |
+| POST | `/api/v1/account/password` | Cambiar la contraseña |
+| POST | `/api/v1/auth/forgot-password` | Pedir el enlace de recuperación |
+| GET · POST | `/api/v1/auth/reset-password` | Formulario / fijar la contraseña nueva |
 | POST | `/api/v1/orders/{id}/confirm` | Confirmar (despacha lo reservado) |
 | POST | `/api/v1/orders/{id}/cancel` | Cancelar (libera lo reservado) |
 | GET · PUT | `/api/v1/notifications/preferences` | Mis correos activados o no |
@@ -246,4 +259,3 @@ curl -X POST localhost:8080/api/v1/orders -H "Authorization: Bearer $TOKEN" -H '
 - **IP del cliente:** se usa la de la conexión, nunca `X-Forwarded-For` enviado por el cliente. Detrás de un proxy habrá que configurar la confianza en él.
 - **Sin bloqueo global de cuentas:** así nadie puede dejar fuera a otro usuario. A cambio, un ataque repartido entre muchas IP contra una cuenta no queda cubierto.
 - **Registro:** siempre crea un `CUSTOMER`; el primer `ADMIN` sale de variables de entorno.
-- **Pendiente:** no hay un tope de pedidos pendientes por usuario; el vencimiento acota cuánto dura una reserva, pero se puede volver a reservar.

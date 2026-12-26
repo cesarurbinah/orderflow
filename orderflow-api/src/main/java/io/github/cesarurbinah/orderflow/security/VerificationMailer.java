@@ -30,16 +30,29 @@ class VerificationMailer {
     @Async
     @EventListener
     public void send(VerificationEmail email) {
+        deliver(email.to(), "Confirma tu correo en OrderFlow",
+                "Para poder hacer pedidos, confirma tu correo abriendo este enlace:%n%n%s%n%n"
+                        .formatted(email.link()) + "Si no creaste esta cuenta, ignora este mensaje.");
+    }
+
+    @Async
+    @EventListener
+    public void send(PasswordResetEmail email) {
+        deliver(email.to(), "Cambia tu contraseña de OrderFlow",
+                "Para elegir una contraseña nueva, abre este enlace (vence pronto):%n%n%s%n%n"
+                        .formatted(email.link()) + "Si no lo pediste, ignora este mensaje: nada ha cambiado.");
+    }
+
+    private void deliver(String to, String subject, String text) {
         SimpleMailMessage message = new SimpleMailMessage();
         message.setFrom(from);
-        message.setTo(email.to());
-        message.setSubject("Confirma tu correo en OrderFlow");
-        message.setText("Para poder hacer pedidos, confirma tu correo abriendo este enlace:%n%n%s%n%n"
-                .formatted(email.link()) + "Si no creaste esta cuenta, ignora este mensaje.");
+        message.setTo(to);
+        message.setSubject(subject);
+        message.setText(text);
         try {
             mailSender.send(message);
         } catch (MailException e) {
-            log.warn("Could not send a verification email", e);
+            log.warn("Could not send an account email", e);
         }
     }
 }

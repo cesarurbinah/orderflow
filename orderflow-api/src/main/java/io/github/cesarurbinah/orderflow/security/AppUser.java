@@ -60,6 +60,10 @@ public class AppUser {
         return role;
     }
 
+    public void changePassword(String passwordHash) {
+        this.passwordHash = passwordHash;
+    }
+
     public boolean isEmailVerified() {
         return emailVerifiedAt != null;
     }

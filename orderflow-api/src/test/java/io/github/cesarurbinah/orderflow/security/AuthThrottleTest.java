@@ -23,7 +23,7 @@ class AuthThrottleTest {
     private final RateLimitProperties.Rule perRegistration = new RateLimitProperties.Rule(5, Duration.ofHours(1));
     private final RateLimiter limiter = mock(RateLimiter.class);
     private final AuthThrottle throttle = new AuthThrottle(limiter,
-            new RateLimitProperties(perAccount, perIp, perRegistration, perRegistration));
+            new RateLimitProperties(perAccount, perIp, perRegistration, perRegistration, perRegistration));
 
     @Test
     void aBlockedIpDoesNotConsumeTheAccountCounter() {
