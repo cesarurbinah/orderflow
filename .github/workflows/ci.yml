@@ -26,3 +26,24 @@ jobs:
 
       - name: Construir la imagen Docker
         run: docker build -t orderflow-api orderflow-api
+
+  publish:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Publicar la imagen en GitHub Container Registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/orderflow-api"
+          docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            -t "$image:latest" -t "$image:$GITHUB_SHA" orderflow-api
+          docker push "$image:latest"
+          docker push "$image:$GITHUB_SHA"

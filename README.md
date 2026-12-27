@@ -190,6 +190,10 @@ Cada cliente puede tener 5 pedidos sin confirmar (`orderflow.orders.max-pending-
 
 `POST /api/v1/orders` acepta la cabecera `Idempotency-Key`. Repetir la petición con la misma clave devuelve el mismo pedido (con `Idempotent-Replayed: true`) sin reservar stock otra vez; con un contenido distinto responde `409`. Las claves son de cada usuario y se recuerdan 24 horas. En MCP es obligatoria al crear un pedido.
 
+## Despliegue
+
+Compose de producción, Nginx, HTTPS para la IP, copias de seguridad y publicación de la imagen: ver [`orderflow-api/deploy`](orderflow-api/deploy/README.md).
+
 ## API (v1)
 
 | Método | Ruta | Descripción |

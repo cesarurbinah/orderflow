@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.util.Locale;
 import java.util.Optional;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -24,10 +25,12 @@ public class AuthService {
     private final AuthThrottle throttle;
     private final SessionService sessions;
     private final EmailVerificationService verification;
+    private final boolean verificationRequired;
     private final String dummyHash;
 
     public AuthService(AppUserRepository users, PasswordEncoder passwordEncoder, TokenService tokens, Clock clock,
-            AuthThrottle throttle, SessionService sessions, EmailVerificationService verification) {
+            AuthThrottle throttle, SessionService sessions, EmailVerificationService verification,
+            @Value("${orderflow.verification.required}") boolean verificationRequired) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.tokens = tokens;
@@ -35,6 +38,7 @@ public class AuthService {
         this.throttle = throttle;
         this.sessions = sessions;
         this.verification = verification;
+        this.verificationRequired = verificationRequired;
         this.dummyHash = passwordEncoder.encode("dummy-password-for-constant-time");
     }
 
@@ -46,8 +50,14 @@ public class AuthService {
             throw new ConflictException("Email is already registered");
         }
         AppUser user = new AppUser(email, passwordEncoder.encode(request.password()), Role.CUSTOMER, clock.instant());
+        // Sin correo real nadie podría abrir el enlace: la cuenta nace verificada.
+        if (!verificationRequired) {
+            user.verifyEmail(clock.instant());
+        }
         AppUser saved = users.save(user);
-        verification.sendTo(saved.getId(), saved.getEmail());
+        if (verificationRequired) {
+            verification.sendTo(saved.getId(), saved.getEmail());
+        }
         return UserResponse.from(saved);
     }
 
