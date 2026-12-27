@@ -1,3 +1,5 @@
 # Copiar a /etc/cron.d/orderflow
+# cron arranca con un PATH que no incluye /usr/sbin, donde está nginx.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 17 */12 * * * root /opt/orderflow/orderflow-api/deploy/cert.sh renew >> /var/log/orderflow-cert.log 2>&1
 30 3 * * * root /opt/orderflow/orderflow-api/deploy/backup.sh >> /var/log/orderflow-backup.log 2>&1
