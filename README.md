@@ -1,37 +1,52 @@
 # OrderFlow
 
 [![CI](https://github.com/cesarurbinah/orderflow/actions/workflows/ci.yml/badge.svg)](https://github.com/cesarurbinah/orderflow/actions/workflows/ci.yml)
+![Java 21](https://img.shields.io/badge/Java-21-orange)
+![Spring Boot 4.1](https://img.shields.io/badge/Spring%20Boot-4.1-6DB33F)
+[![Licencia MIT](https://img.shields.io/badge/licencia-MIT-blue)](LICENSE)
 
-API REST de catálogo, inventario y pedidos con Java 21 y Spring Boot, construida como **monolito modular**: un solo servicio desplegable, con un paquete por módulo (`catalog`, `inventory`, `orders`, `security`, `notifications` y `mcp`) y una capa `common` compartida.
+Backend de pedidos e inventario con Java 21 y Spring Boot: un **monolito modular** que no vende más de lo que hay, publica sus eventos en Kafka y se puede usar desde un agente de IA.
 
-## Pruébalo
+**[Probar la demo en vivo](https://86.48.24.91/swagger-ui.html)**
 
-Solo necesitas Docker:
+## Qué demuestra
 
-```bash
-cd orderflow-api
-ORDERFLOW_ADMIN_EMAIL=admin@orderflow.local ORDERFLOW_ADMIN_PASSWORD='change-me-please' \
-  docker compose -f compose.full.yaml up --build
-```
+- **Concurrencia:** bloqueo optimista, reintentos e idempotencia, para que pedidos simultáneos o repetidos no sobrevendan ni se dupliquen.
+- **Eventos fiables:** outbox con Spring Modulith, Kafka, consumidor idempotente y *dead letter topic*.
+- **Seguridad:** JWT con refresh tokens rotativos, límites de intentos en Redis, verificación y recuperación por correo.
+- **IA:** servidor MCP con claves personales y permisos acotados.
+- **Operación:** métricas y panel de Grafana, imagen publicada desde CI, HTTPS y copias de seguridad en un VPS.
+- **Pruebas:** más de 150, con Testcontainers sobre PostgreSQL, Redis, Kafka y un servidor SMTP.
 
-Abre <http://localhost:8080/swagger-ui.html>, inicia sesión en `/api/v1/auth/login` y pega el token en **Authorize**.
+## Probar la demo
+
+1. Abre [Swagger UI](https://86.48.24.91/swagger-ui.html) y crea una cuenta en `POST /api/v1/auth/register`.
+2. Inicia sesión en `/api/v1/auth/login`, copia el `accessToken` y pégalo en **Authorize**.
+3. Consulta el catálogo en `GET /api/v1/products`.
+4. Crea un pedido en `POST /api/v1/orders` con el `id` de un producto: `{"lines":[{"productId":1,"quantity":2}]}`.
+
+El pedido queda `PENDING` y, como confirmar es cosa de un administrador, puedes cancelarlo o esperar 30 minutos a que venza.
+
+Es una demo: **no uses una contraseña real**, los datos pueden borrarse y no se envían correos (las cuentas nacen verificadas y la recuperación de contraseña no llega).
 
 ## Arquitectura
 
 ```mermaid
 flowchart LR
-    client([Cliente HTTP]) --> security[security<br/>JWT y roles]
-    security --> catalog & inventory & orders
-    orders --> inventory
-    orders --> catalog
+    client([Cliente HTTP]) --> security[security<br/>JWT, claves y límites]
+    agent([Agente de IA]) --> security
+    security --> catalog & inventory & orders & notifications & mcp
+    mcp --> catalog & orders
+    orders --> inventory & catalog
     inventory --> catalog
-    catalog & inventory & orders & security --> db[(PostgreSQL)]
+    catalog & inventory & orders & security & notifications --> db[(PostgreSQL)]
     security --> redis[(Redis)]
     orders -->|eventos| kafka[(Kafka)]
     kafka --> notifications
-    notifications --> smtp[SMTP]
-    notifications --> db
+    security & notifications --> smtp[SMTP]
 ```
+
+Es un solo servicio desplegable, con un paquete por módulo y una capa `common` compartida. Un módulo usa los servicios de otro, nunca sus repositorios.
 
 ## Stack
 
@@ -46,9 +61,19 @@ flowchart LR
 - Observabilidad: Micrometer, Prometheus y Grafana; logs JSON (ECS) y `X-Request-ID`
 - OpenAPI con Swagger UI, Docker multietapa y GitHub Actions
 
-## Desarrollo
+## Ejecutar en local
 
-Requisitos: JDK 21 y Docker.
+Para probarlo solo necesitas Docker:
+
+```bash
+cd orderflow-api
+ORDERFLOW_ADMIN_EMAIL=admin@orderflow.local ORDERFLOW_ADMIN_PASSWORD='change-me-please' \
+  docker compose -f compose.full.yaml up --build
+```
+
+Abre <http://localhost:8080/swagger-ui.html>, inicia sesión en `/api/v1/auth/login` y pega el token en **Authorize**.
+
+Para desarrollar necesitas además JDK 21:
 
 ```bash
 cd orderflow-api
@@ -58,7 +83,7 @@ cd orderflow-api
 
 Al arrancar la aplicación siempre se ejecuta `docker compose up`, y al detenerla se paran los contenedores (los datos de PostgreSQL se conservan).
 
-## Autenticación y permisos
+### Configuración
 
 Los secretos se leen de variables de entorno; ninguno está en el repositorio.
 
@@ -73,6 +98,8 @@ ORDERFLOW_ADMIN_EMAIL=admin@orderflow.local ORDERFLOW_ADMIN_PASSWORD='change-me-
 TOKEN=$(curl -s -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' \
   -d '{"email":"admin@orderflow.local","password":"change-me-please"}' | jq -r .accessToken)
 ```
+
+## Autenticación y permisos
 
 El inicio de sesión devuelve un `accessToken` (15 minutos) y un `refreshToken` de un solo uso. La sesión dura como máximo 7 días.
 
@@ -103,22 +130,37 @@ El cliente debe renovar de una en una: enviar dos veces el mismo refresh token s
 
 Al superarlo, la API responde `429` con la cabecera `Retry-After`. Se ajusta con las propiedades `orderflow.rate-limit.*`.
 
-## Vencimiento de pedidos
+## Pedidos
+
+### Vencimiento
 
 Un pedido `PENDING` mantiene su stock reservado 30 minutos (`orderflow.orders.pending-ttl`). Pasado el plazo ya no se puede confirmar, y una tarea que corre cada 30 segundos (`orderflow.orders.expiration-check-interval`) lo marca `EXPIRED` y devuelve el stock. La respuesta del pedido incluye `expiresAt`.
 
-Al migrar, los pedidos que ya estaban pendientes reciben 30 minutos desde ese momento.
+### Tope de pendientes
 
-## Verificación de correo
+Cada cliente puede tener 5 pedidos sin confirmar (`orderflow.orders.max-pending-per-user`); el siguiente responde `409`. Los administradores no tienen tope.
+
+### Repetir sin duplicar (`Idempotency-Key`)
+
+`POST /api/v1/orders` acepta la cabecera `Idempotency-Key`. Repetir la petición con la misma clave devuelve el mismo pedido (con `Idempotent-Replayed: true`) sin reservar stock otra vez; con un contenido distinto responde `409`. Las claves son de cada usuario y se recuerdan 24 horas. En MCP es obligatoria al crear un pedido.
+
+## Cuentas y correo
+
+### Verificación
 
 Al registrarse llega un enlace válido 24 horas. Se puede iniciar sesión sin abrirlo, pero **crear pedidos exige el correo verificado** (`403`). En local el mensaje aparece en Mailpit.
 
 - El enlace muestra un botón de confirmación, para que los filtros de correo que visitan enlaces no verifiquen nada.
 - Sirve una sola vez, y pedir otro invalida el anterior (máximo 3 reenvíos por hora).
 - Un frontend puede recibir el enlace (`ORDERFLOW_VERIFICATION_URL`) y enviar `{"token":"..."}` por `POST` a `/api/v1/auth/verify-email`.
-- Las cuentas anteriores a esta función quedaron verificadas, igual que el administrador inicial.
 
-## Notificaciones por correo
+### Contraseñas
+
+- **Cambiarla:** `POST /api/v1/account/password` con `currentPassword` y `newPassword`.
+- **Recuperarla:** `POST /api/v1/auth/forgot-password` con `{"email": "..."}`. Responde `202` exista o no la cuenta. El enlace llega por correo, vence a los 30 minutos y sirve una vez.
+- En ambos casos se cierran las sesiones y se revocan las claves personales. Un token de acceso ya emitido vale hasta que vence (15 minutos).
+
+### Notificaciones
 
 Cada vez que un pedido se crea, confirma, cancela o vence, su dueño recibe un correo. El evento se guarda junto al pedido (outbox), se publica en el topic `orderflow.order-events` y el módulo `notifications` lo envía.
 
@@ -139,6 +181,25 @@ Cada usuario activa o desactiva sus correos en `/api/v1/notifications/preference
 - La entrega es "al menos una vez": tras una caída puede repetirse un correo.
 - Lo que se omite por estar desactivado no se envía al reactivar.
 
+## Usarlo desde un agente de IA (MCP)
+
+La API incluye un servidor [MCP](https://modelcontextprotocol.io) en `/mcp` (HTTP, sin sesiones). Un agente puede buscar productos, crear pedidos, consultarlos y cancelarlos.
+
+1. Con la sesión iniciada y el correo verificado, crea una clave en `POST /api/v1/account/api-keys` con `{"name": "mi-agente"}`. Solo se muestra una vez.
+2. Conecta el cliente. Por ejemplo, con Claude Code:
+
+```bash
+claude mcp add --transport http orderflow http://localhost:8080/mcp \
+  --header "Authorization: Bearer of_..."
+```
+
+- La clave vence a los 30 días (configurable hasta 90), se revoca con `DELETE /api/v1/account/api-keys/{id}` y solo sirve en `/mcp`. Máximo 5 activas por usuario.
+- El agente actúa siempre como cliente, aunque la clave sea de un administrador: ve solo sus pedidos y no puede confirmarlos.
+- La autenticación es por cabecera. Los clientes que solo admiten OAuth no pueden conectarse.
+- Cada usuario puede hacer 60 peticiones por minuto a `/mcp`, sumando todas sus claves; al pasarse responde `429`.
+
+En la demo, cambia la URL del comando por `https://86.48.24.91/mcp`.
+
 ## Observabilidad
 
 ```bash
@@ -158,41 +219,6 @@ docker compose -f compose.full.yaml --profile monitoring up --build
 | `orderflow_outbox_pending` | Eventos sin entregar a Kafka |
 
 Cada petición lleva un `X-Request-ID` que aparece en la respuesta y en sus logs. No se propaga a las tareas en segundo plano ni a Kafka. Con el perfil `prod` los logs salen en JSON.
-
-## Usarlo desde un agente de IA (MCP)
-
-La API incluye un servidor [MCP](https://modelcontextprotocol.io) en `/mcp` (HTTP, sin sesiones). Un agente puede buscar productos, crear pedidos, consultarlos y cancelarlos.
-
-1. Con la sesión iniciada y el correo verificado, crea una clave en `POST /api/v1/account/api-keys` con `{"name": "mi-agente"}`. Solo se muestra una vez.
-2. Conecta el cliente. Por ejemplo, con Claude Code:
-
-```bash
-claude mcp add --transport http orderflow http://localhost:8080/mcp \
-  --header "Authorization: Bearer of_..."
-```
-
-- La clave vence a los 30 días (configurable hasta 90), se revoca con `DELETE /api/v1/account/api-keys/{id}` y solo sirve en `/mcp`. Máximo 5 activas por usuario.
-- El agente actúa siempre como cliente, aunque la clave sea de un administrador: ve solo sus pedidos y no puede confirmarlos.
-- La autenticación es por cabecera. Los clientes que solo admiten OAuth no pueden conectarse.
-- Cada usuario puede hacer 60 peticiones por minuto a `/mcp`, sumando todas sus claves; al pasarse responde `429`.
-
-## Contraseñas
-
-- **Cambiarla:** `POST /api/v1/account/password` con `currentPassword` y `newPassword`.
-- **Recuperarla:** `POST /api/v1/auth/forgot-password` con `{"email": "..."}`. Responde `202` exista o no la cuenta. El enlace llega por correo, vence a los 30 minutos y sirve una vez.
-- En ambos casos se cierran las sesiones y se revocan las claves personales. Un token de acceso ya emitido vale hasta que vence (15 minutos).
-
-## Tope de pedidos pendientes
-
-Cada cliente puede tener 5 pedidos sin confirmar (`orderflow.orders.max-pending-per-user`); el siguiente responde `409`. Los administradores no tienen tope.
-
-## Repetir sin duplicar (`Idempotency-Key`)
-
-`POST /api/v1/orders` acepta la cabecera `Idempotency-Key`. Repetir la petición con la misma clave devuelve el mismo pedido (con `Idempotent-Replayed: true`) sin reservar stock otra vez; con un contenido distinto responde `409`. Las claves son de cada usuario y se recuerdan 24 horas. En MCP es obligatoria al crear un pedido.
-
-## Despliegue
-
-Compose de producción, Nginx, HTTPS para la IP, copias de seguridad y publicación de la imagen: ver [`orderflow-api/deploy`](orderflow-api/deploy/README.md).
 
 ## API (v1)
 
@@ -260,6 +286,14 @@ curl -X POST localhost:8080/api/v1/orders -H "Authorization: Bearer $TOKEN" -H '
 - **Pedidos ajenos:** responden 404, igual que los inexistentes, para no revelar qué identificadores existen.
 - **Límite de intentos:** contadores en Redis, compartidos entre instancias. Un script Lua cuenta y fija la expiración de forma atómica. Es una ventana fija: sencilla, aunque en el cambio de ventana admite hasta el doble en poco tiempo.
 - **Si Redis cae:** login y registro responden `503` (se prefiere rechazar a quedar sin protección). El resto de la API sigue funcionando.
-- **IP del cliente:** se usa la de la conexión, nunca `X-Forwarded-For` enviado por el cliente. Detrás de un proxy habrá que configurar la confianza en él.
+- **IP del cliente:** en producción Nginx sobrescribe `X-Forwarded-For` y la aplicación solo confía en esa cabecera si llega desde la red privada.
 - **Sin bloqueo global de cuentas:** así nadie puede dejar fuera a otro usuario. A cambio, un ataque repartido entre muchas IP contra una cuenta no queda cubierto.
 - **Registro:** siempre crea un `CUSTOMER`; el primer `ADMIN` sale de variables de entorno.
+
+## Despliegue
+
+Compose de producción, Nginx, HTTPS para la IP, copias de seguridad y publicación de la imagen: ver [`orderflow-api/deploy`](orderflow-api/deploy/README.md).
+
+## Licencia
+
+[MIT](LICENSE).

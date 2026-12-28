@@ -17,7 +17,7 @@ reload_or_restore() {
 
 case "${1:-}" in
     acme)
-        target="$(readlink -f "${2:?Indica el archivo, p. ej. /etc/nginx/sites-enabled/carcredit}")"
+        target="$(readlink -f "${2:?Indica el archivo, p. ej. /etc/nginx/sites-enabled/default}")"
         mkdir -p /var/www/orderflow-acme /etc/nginx/snippets
         cp "$here/nginx/orderflow-acme.conf" /etc/nginx/snippets/
         if grep -q "orderflow-acme.conf" "$target"; then

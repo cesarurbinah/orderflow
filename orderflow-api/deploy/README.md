@@ -32,7 +32,7 @@ Para Ubuntu 24.04 con Docker y Nginx ya instalados, sin dominio: se accede por `
 5. **HTTPS.** El archivo indicado es el que atiende el puerto 80 con `server_name _;`. Se prueba primero contra el entorno de ensayo de Let's Encrypt:
 
    ```bash
-   ./deploy/nginx.sh acme /etc/nginx/sites-enabled/carcredit
+   ./deploy/nginx.sh acme /etc/nginx/sites-enabled/<sitio>
    ./deploy/cert.sh staging
    ./deploy/cert.sh issue
    ./deploy/nginx.sh site
